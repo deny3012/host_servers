@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111b16">
+    <title>Bloque — Servidores Minecraft</title>
+    <link rel="stylesheet" href="/styles.css?v=20261015-2">
+    <script src="/app.js?v=20261015-3" defer></script>
+  </head>
+  <body>
+    <main class="login-screen" id="login-screen">
+      <section class="login-card">
+        <div class="brand login-brand">
+          <span class="brand-mark" aria-hidden="true">B</span>
+          <span>bloque<span class="brand-period">.</span></span>
+        </div>
+        <form class="auth-form" id="login-form">
+          <h1>Iniciar sesión<span class="heading-period">.</span></h1>
+          <p>Acceso de <strong>deny</strong> al panel de servidores.</p>
+          <label class="field-label" for="admin-username">Usuario</label>
+          <input class="text-input" id="admin-username" name="username" type="text" autocomplete="username" required>
+          <label class="field-label" for="admin-password">Contraseña</label>
+          <input class="text-input" id="admin-password" name="password" type="password" autocomplete="current-password" required>
+          <div class="form-error" id="login-error" role="alert" hidden></div>
+          <button class="button button-primary" id="login-submit" type="submit">Entrar</button>
+          <button class="auth-switch" id="show-register" type="button">¿No tienes cuenta? Crear una</button>
+        </form>
+        <form class="auth-form" id="register-form" hidden>
+          <h1>Crear cuenta<span class="heading-period">.</span></h1>
+          <p>Esta es la única cuenta autorizada para administrar los servidores.</p>
+          <label class="field-label" for="register-username">Usuario</label>
+          <input class="text-input" id="register-username" name="username" type="text" value="deny" minlength="3" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" autocomplete="username" readonly required>
+          <label class="field-label" for="register-password">Contraseña</label>
+          <input class="text-input" id="register-password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+          <label class="field-label" for="register-password-confirm">Repite la contraseña</label>
+          <input class="text-input" id="register-password-confirm" name="passwordConfirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+          <p class="auth-hint">El usuario debe tener entre 3 y 32 caracteres. La contraseña, al menos 12.</p>
+          <div class="form-error" id="register-error" role="alert" hidden></div>
+          <button class="button button-primary" id="register-submit" type="submit">Crear cuenta y entrar</button>
+          <button class="auth-switch" id="show-login" type="button">¿Ya tienes cuenta? Iniciar sesión</button>
+        </form>
+      </section>
+    </main>
+    <div class="app-shell" id="main-app" hidden>
+      <aside class="sidebar">
+        <a class="brand" href="/" aria-label="Bloque, inicio">
+          <span class="brand-mark" aria-hidden="true">B</span>
+          <span>bloque<span class="brand-period">.</span></span>
+        </a>
+        <div class="nav-label">GESTIÓN</div>
+        <a class="nav-link active" href="/" aria-current="page">
+          <span class="nav-icon" aria-hidden="true">▦</span>
+          Servidores
+          <span class="nav-count" id="nav-count">0</span>
+        </a>
+        <div class="sidebar-bottom">
+          <div class="docker-indicator"><span class="pulse-dot"></span> Docker local</div>
+          <p>Los mundos se guardan en volúmenes persistentes.</p>
+          <span class="version-tag">PANEL LOCAL · V1.0</span>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <header class="topbar">
+          <div class="breadcrumb"><span>Panel</span><span class="crumb-divider">/</span><strong>Servidores</strong></div>
+          <div class="topbar-actions">
+            <div class="topbar-status" id="docker-status"><span class="pulse-dot"></span> Docker conectado</div>
+            <button class="button button-quiet" id="open-alerts" type="button">Alertas <span id="alert-count">0</span></button>
+            <button class="button button-quiet" id="manage-dependencies" type="button" hidden>Dependencias</button>
+            <button class="button button-quiet" id="manage-users" type="button" hidden>Usuarios</button>
+            <button class="button button-quiet" id="logout" type="button">Cerrar sesión</button>
+          </div>
+        </header>
+
+        <section class="page">
+          <div class="page-heading">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-line"></span> TU INFRAESTRUCTURA</div>
+              <h1>Servidores<span class="heading-period">.</span></h1>
+              <p class="page-subtitle">Crea, inicia y administra tus mundos desde un solo lugar.</p>
+            </div>
+            <button class="button button-primary" id="open-create" type="button">
+              <span class="button-plus" aria-hidden="true">+</span> Nuevo servidor
+            </button>
+          </div>
+
+          <div class="summary-grid" aria-label="Resumen de servidores">
+            <article class="summary-card">
+              <div class="summary-icon icon-green" aria-hidden="true">▦</div>
+              <div><p class="summary-label">TOTAL DE SERVIDORES</p><strong id="total-count">0</strong></div>
+              <span class="summary-caption">en Docker</span>
+            </article>
+            <article class="summary-card">
+              <div class="summary-icon icon-lime" aria-hidden="true">▶</div>
+              <div><p class="summary-label">EN EJECUCIÓN</p><strong id="running-count">0</strong></div>
+              <span class="summary-caption">activos ahora</span>
+            </article>
+            <article class="summary-card">
+              <div class="summary-icon icon-amber" aria-hidden="true">◷</div>
+              <div><p class="summary-label">DETENIDOS</p><strong id="stopped-count">0</strong></div>
+              <span class="summary-caption">en espera</span>
+            </article>
+          </div>
+
+          <div class="section-heading">
+            <div>
+              <h2>Tus mundos <span class="heading-count" id="list-count">0</span></h2>
+              <p>Servidores Minecraft administrados por este panel.</p>
+            </div>
+            <button class="button button-quiet" id="refresh" type="button" aria-label="Actualizar lista">
+              <span aria-hidden="true">↻</span> Actualizar
+            </button>
+          </div>
+
+          <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+          <section class="server-grid" id="server-list" aria-label="Lista de servidores"></section>
+
+          <section class="empty-state" id="empty-state" hidden>
+            <div class="empty-art" aria-hidden="true"><span>▧</span><i>✦</i></div>
+            <h3>Aún no hay mundos por aquí</h3>
+            <p>Crea tu primer servidor y empieza a construir algo increíble.</p>
+            <button class="button button-primary" id="empty-create" type="button">
+              <span class="button-plus" aria-hidden="true">+</span> Crear mi primer servidor
+            </button>
+          </section>
+
+          <footer class="page-footer">
+            <span>HECHO PARA CONSTRUIR <span class="footer-heart">✦</span></span>
+            <span>Los datos de cada mundo viven en su propio volumen Docker.</span>
+          </footer>
+        </section>
+      </main>
+    </div>
+
+    <dialog class="modal" id="create-modal" aria-labelledby="modal-title">
+      <form id="create-form">
+        <div class="modal-heading">
+          <div>
+            <div class="eyebrow"><span class="eyebrow-line"></span> EMPIEZA A CONSTRUIR</div>
+            <h2 id="modal-title">Nuevo servidor<span class="heading-period">.</span></h2>
+            <p>Tu servidor se creará en un contenedor Docker independiente.</p>
+          </div>
+          <button class="icon-button" id="close-modal" type="button" aria-label="Cerrar">×</button>
+        </div>
+
+        <label class="field-label" for="server-name">Nombre del servidor</label>
+        <input class="text-input" id="server-name" name="name" type="text" maxlength="40" placeholder="Mi mundo survival" required>
+
+        <div class="field-row">
+          <div class="field">
+            <label class="field-label" for="server-type">Software</label>
+            <select class="text-input" id="server-type" name="type">
+              <option value="PAPER">Paper — plugins</option>
+              <option value="VANILLA">Vanilla — sin mods/plugins</option>
+              <option value="FABRIC">Fabric — mods</option>
+              <option value="FORGE">Forge — mods</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="server-version">Versión</label>
+            <input class="text-input" id="server-version" name="version" type="text" value="LATEST" placeholder="1.21.4" required>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label class="field-label" for="server-port">Puerto del juego</label>
+            <input class="text-input" id="server-port" name="port" type="number" min="1" max="65535" value="25565" required>
+          </div>
+          <div class="field">
+            <label class="field-label" for="server-memory">Heap Java</label>
+            <select class="text-input" id="server-memory" name="memory">
+              <option value="1G">1 GB</option>
+              <option value="2G" selected>2 GB</option>
+              <option value="4G">4 GB</option>
+              <option value="6G">6 GB</option>
+              <option value="8G">8 GB</option>
+              <option value="12G">12 GB</option>
+              <option value="16G">16 GB</option>
+              <option value="24G">24 GB</option>
+              <option value="32G">32 GB</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label class="field-label" for="server-memory-limit">Límite RAM de Docker</label>
+            <select class="text-input" id="server-memory-limit" name="memoryLimit">
+              <option value="2G">2 GB</option>
+              <option value="3G" selected>3 GB</option>
+              <option value="4G">4 GB</option>
+              <option value="6G">6 GB</option>
+              <option value="8G">8 GB</option>
+              <option value="12G">12 GB</option>
+              <option value="16G">16 GB</option>
+              <option value="24G">24 GB</option>
+              <option value="32G">32 GB</option>
+              <option value="48G">48 GB</option>
+              <option value="64G">64 GB</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="server-cpu-limit">Límite CPU</label>
+            <select class="text-input" id="server-cpu-limit" name="cpuLimit">
+              <option value="0.5">0,5 núcleos</option>
+              <option value="1">1 núcleo</option>
+              <option value="2" selected>2 núcleos</option>
+              <option value="4">4 núcleos</option>
+              <option value="8">8 núcleos</option>
+              <option value="16">16 núcleos</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="eula-row">
+          <input type="checkbox" name="eula" required>
+          <span>Acepto el <a href="https://www.minecraft.net/eula" target="_blank" rel="noreferrer">EULA de Minecraft</a>.</span>
+        </label>
+        <div class="form-error" id="form-error" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button class="button button-quiet" id="cancel-create" type="button">Cancelar</button>
+          <button class="button button-primary" id="submit-create" type="submit">
+            <span class="button-plus" aria-hidden="true">+</span> Crear servidor
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="modal management-modal" id="manage-modal" aria-labelledby="manage-title">
+      <button class="addon-notification" id="addon-notification" type="button" popover="manual" role="status" aria-live="polite">
+        <span class="addon-notification-icon" aria-hidden="true"></span>
+        <span class="addon-notification-text"></span>
+      </button>
+      <div class="modal-heading">
+        <div>
+          <div class="eyebrow"><span class="eyebrow-line"></span> HERRAMIENTAS DEL SERVIDOR</div>
+          <h2 id="manage-title">Administrar servidor<span class="heading-period">.</span></h2>
+          <p id="manage-server-subtitle"></p>
+        </div>
+        <button class="icon-button" id="close-manage-modal" type="button" aria-label="Cerrar">×</button>
+      </div>
+
+      <nav class="manage-tabs" aria-label="Herramientas del servidor">
+        <button type="button" class="manage-tab active" data-tab="console">Consola</button>
+        <button type="button" class="manage-tab" data-tab="players">Jugadores</button>
+        <button type="button" class="manage-tab" data-tab="properties">Propiedades</button>
+        <button type="button" class="manage-tab" data-tab="resources">Recursos y versión</button>
+        <button type="button" class="manage-tab" data-tab="backups">Copias</button>
+        <button type="button" class="manage-tab" data-tab="files">Archivos</button>
+        <button type="button" class="manage-tab" data-tab="addons" id="addons-tab" hidden></button>
+        <button type="button" class="manage-tab" data-tab="mod-configs" id="mod-configs-tab" hidden>Config. mods</button>
+        <button type="button" class="manage-tab" data-tab="fabric-installer" id="fabric-installer-tab" hidden>Instalador Fabric</button>
+      </nav>
+      <div class="management-error" id="management-error" role="alert" hidden></div>
+
+      <section class="manage-panel" data-panel="console">
+        <p class="manage-description">Registro en vivo y comandos de consola del servidor.</p>
+        <pre class="console-output" id="console-output" aria-live="polite"></pre>
+        <form class="console-form" id="console-form">
+          <label class="visually-hidden" for="console-command">Comando de Minecraft</label>
+          <input class="text-input" id="console-command" name="command" maxlength="512" placeholder="Escribe un comando…" autocomplete="off" required>
+          <button class="button button-primary" type="submit">Enviar</button>
+        </form>
+      </section>
+
+      <section class="manage-panel" data-panel="players" hidden>
+        <div class="manage-section-heading">
+          <div>
+            <h3>Jugadores</h3>
+            <p class="manage-description">Lista blanca, operadores y baneos del servidor.</p>
+          </div>
+          <button class="button button-quiet" id="refresh-players" type="button">Actualizar</button>
+        </div>
+        <div class="player-lists" id="player-lists"></div>
+        <form class="player-form" id="player-form">
+          <label class="field">
+            <span class="field-label">Acción</span>
+            <select class="text-input" name="action">
+              <option value="whitelist-add">Añadir a lista blanca</option>
+              <option value="whitelist-remove">Quitar de lista blanca</option>
+              <option value="op">Dar operador</option>
+              <option value="deop">Quitar operador</option>
+              <option value="ban">Banear</option>
+              <option value="pardon">Retirar baneo</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Nombre de jugador</span>
+            <input class="text-input" name="name" maxlength="16" pattern="[A-Za-z0-9_]{1,16}" required>
+          </label>
+          <button class="button button-primary" type="submit">Aplicar</button>
+        </form>
+      </section>
+
+      <section class="manage-panel" data-panel="properties" hidden>
+        <h3>Propiedades del servidor</h3>
+        <p class="manage-description">Los cambios reinician el contenedor para aplicar la configuración.</p>
+        <form class="properties-form" id="properties-form">
+          <label class="field">
+            <span class="field-label">Dificultad</span>
+            <select class="text-input" name="difficulty">
+              <option value="peaceful">Pacífica</option>
+              <option value="easy">Fácil</option>
+              <option value="normal">Normal</option>
+              <option value="hard">Difícil</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Modo de juego</span>
+            <select class="text-input" name="gamemode">
+              <option value="survival">Supervivencia</option>
+              <option value="creative">Creativo</option>
+              <option value="adventure">Aventura</option>
+              <option value="spectator">Espectador</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Máximo de jugadores</span>
+            <input class="text-input" name="max-players" type="number" min="1" max="1000" required>
+          </label>
+          <label class="field">
+            <span class="field-label">Distancia de visión</span>
+            <input class="text-input" name="view-distance" type="number" min="2" max="32" required>
+          </label>
+          <label class="field">
+            <span class="field-label">Distancia de simulación</span>
+            <input class="text-input" name="simulation-distance" type="number" min="2" max="32" required>
+          </label>
+          <label class="field">
+            <span class="field-label">Protección de aparición</span>
+            <input class="text-input" name="spawn-protection" type="number" min="0" max="128" required>
+          </label>
+          <label class="field">
+            <span class="field-label">PvP</span>
+            <select class="text-input" name="pvp"><option value="true">Activado</option><option value="false">Desactivado</option></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Modo en línea</span>
+            <select class="text-input" name="online-mode"><option value="true">Activado</option><option value="false">Desactivado</option></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Permitir vuelo</span>
+            <select class="text-input" name="allow-flight"><option value="false">Desactivado</option><option value="true">Activado</option></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Lista blanca</span>
+            <select class="text-input" name="white-list"><option value="false">Desactivada</option><option value="true">Activada</option></select>
+          </label>
+          <label class="field field-wide">
+            <span class="field-label">Mensaje del día (MOTD)</span>
+            <input class="text-input" name="motd" maxlength="120" required>
+          </label>
+          <div class="form-error properties-error" id="properties-error" role="alert" hidden></div>
+          <div class="modal-actions field-wide">
+            <button class="button button-primary" id="save-properties" type="submit">Guardar cambios</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="manage-panel" data-panel="resources" hidden>
+        <div class="manage-section-heading">
+          <div>
+            <h3>Uso y límites</h3>
+            <p class="manage-description">Métricas de Docker y del host. Los límites se aplican al contenedor en ejecución.</p>
+          </div>
+          <button class="button button-quiet" id="refresh-resources" type="button">Actualizar</button>
+        </div>
+        <div class="resource-metrics" id="resource-metrics"></div>
+        <form class="resource-form" id="resource-form">
+          <label class="field">
+            <span class="field-label">Límite RAM Docker</span>
+            <select class="text-input" name="memoryLimit">
+              <option value="2G">2 GB</option><option value="3G">3 GB</option><option value="4G">4 GB</option>
+              <option value="6G">6 GB</option><option value="8G">8 GB</option><option value="12G">12 GB</option>
+              <option value="16G">16 GB</option><option value="24G">24 GB</option><option value="32G">32 GB</option>
+              <option value="48G">48 GB</option><option value="64G">64 GB</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Límite CPU</span>
+            <select class="text-input" name="cpuLimit">
+              <option value="0.5">0,5 núcleos</option><option value="1">1 núcleo</option><option value="2">2 núcleos</option>
+              <option value="4">4 núcleos</option><option value="8">8 núcleos</option><option value="16">16 núcleos</option>
+            </select>
+          </label>
+          <button class="button button-primary" type="submit">Guardar límites</button>
+        </form>
+        <div class="manage-section-heading update-server-heading">
+          <div><h3>Actualizar Minecraft</h3><p class="manage-description">El panel guarda un punto de restauración previo y revierte el mundo si Minecraft no vuelve a iniciar.</p></div>
+        </div>
+        <form class="resource-form" id="update-server-form">
+          <label class="field"><span class="field-label">Software</span>
+            <select class="text-input" name="type"><option value="PAPER">Paper</option><option value="VANILLA">Vanilla</option><option value="FABRIC">Fabric</option><option value="FORGE">Forge</option></select>
+          </label>
+          <label class="field"><span class="field-label">Versión Minecraft</span><input class="text-input" name="version" maxlength="40" placeholder="1.21.4 o LATEST" required></label>
+          <button class="button button-primary" type="submit">Actualizar servidor</button>
+        </form>
+        <div class="manage-section-heading update-server-heading"><div><h3>Reinicio programado</h3><p class="manage-description">Una vez al día, según la hora local del proceso del panel. Deja vacío para desactivarlo.</p></div></div>
+        <form class="resource-form schedule-form" id="schedule-form">
+          <label class="field"><span class="field-label">Hora local</span><input class="text-input" name="restartAt" type="time"></label>
+          <button class="button button-quiet" type="submit">Guardar horario</button>
+        </form>
+      </section>
+
+      <section class="manage-panel" data-panel="backups" hidden>
+        <div class="manage-section-heading">
+          <div>
+            <h3>Puntos de restauración</h3>
+            <p class="manage-description" id="backup-storage-note">Las copias automáticas se crean a diario. Restaurar verifica el servidor y hace rollback si falla.</p>
+          </div>
+          <button class="button button-primary" id="create-backup" type="button">Crear punto</button>
+        </div>
+        <div class="backup-controls">
+          <label class="field"><span class="field-label">Conservar puntos automáticos</span>
+            <select class="text-input" id="backup-retention"><option value="3">3</option><option value="7">7</option><option value="14">14</option><option value="30">30</option><option value="60">60</option><option value="90">90</option></select>
+          </label>
+          <button class="button button-quiet" id="save-backup-retention" type="button">Guardar retención</button>
+        </div>
+        <form class="backup-import-form" id="backup-import-form">
+          <label class="field"><span class="field-label">Importar copia descargada (.tar.gz, hasta 5 GB)</span><input class="text-input" id="backup-import-file" type="file" accept=".tar.gz,application/gzip" required></label>
+          <button class="button button-quiet" type="submit">Subir copia</button>
+        </form>
+        <div class="backup-list" id="backup-list"></div>
+      </section>
+
+      <section class="manage-panel" data-panel="files" hidden>
+        <div class="manage-section-heading"><div><h3>Archivos del servidor</h3><p class="manage-description">Explora /data. Las cargas se limitan a 512 MB por archivo.</p></div>
+          <button class="button button-quiet" id="refresh-server-files" type="button">Actualizar</button></div>
+        <div class="file-browser-toolbar">
+          <button class="button button-quiet" id="server-files-up" type="button">↑ Carpeta superior</button>
+          <input class="text-input" id="server-files-path" aria-label="Ruta dentro de data" placeholder="/ (raíz de datos)">
+          <button class="button button-quiet" id="server-files-go" type="button">Abrir</button>
+        </div>
+        <form class="file-upload-form" id="server-file-upload-form">
+          <label class="field"><span class="field-label">Subir archivo a la carpeta abierta</span><input class="text-input" id="server-file-upload" type="file" required></label>
+          <button class="button button-primary" type="submit">Subir</button>
+        </form>
+        <div class="server-file-list" id="server-file-list"></div>
+      </section>
+
+      <section class="manage-panel" data-panel="addons" hidden>
+        <div class="manage-section-heading">
+          <div>
+            <h3 id="addons-title"></h3>
+            <p class="manage-description" id="addons-description"></p>
+          </div>
+          <div class="addon-actions">
+            <button class="button button-quiet" id="refresh-addons" type="button">Verificar versiones</button>
+            <button class="button button-primary" id="restart-addons-server" type="button">Reiniciar servidor</button>
+          </div>
+        </div>
+        <form class="addon-form" id="addon-form">
+          <label class="field">
+            <span class="field-label">Archivo .jar</span>
+            <input class="text-input" id="addon-file" name="file" type="file" accept=".jar,application/java-archive" multiple required>
+          </label>
+          <button class="button button-primary" id="upload-addon" type="submit">Subir archivos</button>
+        </form>
+        <form class="addon-search-form" id="addon-search-form" novalidate>
+          <label class="field">
+            <span class="field-label">Buscar en Modrinth</span>
+            <input class="text-input" id="addon-search-query" name="query" type="search" maxlength="80" placeholder="Nombre de mod o plugin">
+          </label>
+          <div class="addon-search-filters">
+            <label class="field">
+              <span class="field-label">Categoría</span>
+              <select class="text-input" id="addon-search-category" name="category">
+                <option value="">Todas las categorías</option>
+                <option value="adventure">Aventura</option>
+                <option value="cursed">Maldito</option>
+                <option value="decoration">Decoración</option>
+                <option value="economy">Economía</option>
+                <option value="equipment">Equipo</option>
+                <option value="food">Comida</option>
+                <option value="game-mechanics">Mecánicas de juego</option>
+                <option value="library">Librería / API</option>
+                <option value="magic">Magia</option>
+                <option value="minigame">Minijuegos</option>
+                <option value="mobs">Criaturas</option>
+                <option value="optimization">Optimización</option>
+                <option value="protection">Protección</option>
+                <option value="social">Social</option>
+                <option value="storage">Almacenamiento</option>
+                <option value="technology">Tecnología</option>
+                <option value="transportation">Transporte</option>
+                <option value="utility">Utilidad</option>
+                <option value="worldgen">Generación de mundo</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Ordenar por</span>
+              <select class="text-input" id="addon-search-index" name="index">
+                <option value="relevance">Relevancia</option>
+                <option value="downloads" selected>Más descargas</option>
+                <option value="follows">Más seguidores</option>
+                <option value="newest">Más recientes</option>
+                <option value="updated">Actualizados recientemente</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Descargas mínimas</span>
+              <select class="text-input" id="addon-search-minimum-downloads" name="minimumDownloads">
+                <option value="">Sin mínimo</option>
+                <option value="1000">1.000+</option>
+                <option value="10000">10.000+</option>
+                <option value="100000">100.000+</option>
+                <option value="1000000">1.000.000+</option>
+              </select>
+            </label>
+            <label class="addon-search-checkbox">
+              <input id="addon-search-open-source" name="openSource" type="checkbox">
+              <span>Solo proyectos de código abierto</span>
+            </label>
+          </div>
+          <button class="button button-primary" id="search-addons" type="submit">Buscar</button>
+        </form>
+        <label class="addon-search-checkbox addon-dependency-option">
+          <input id="addon-install-dependencies" type="checkbox" checked>
+          <span>Instalar automáticamente las dependencias obligatorias compatibles</span>
+        </label>
+        <p class="manage-description">Al abrir el catálogo se muestran proyectos compatibles con la versión y el cargador del servidor. Puedes acotar por categoría y escribir para buscar un proyecto concreto.</p>
+        <p class="manage-description" id="addon-search-status" role="status" aria-live="polite"></p>
+        <div class="addon-search-results" id="addon-search-results"></div>
+        <button class="button button-quiet addon-search-more" id="addon-search-more" type="button" hidden>Cargar más resultados</button>
+        <p class="manage-description">El archivo se guarda en el volumen Docker del servidor. Reinícialo para cargar cambios; usa solo archivos de fuentes confiables.</p>
+        <div class="addon-list" id="addon-list"></div>
+      </section>
+
+      <section class="manage-panel" data-panel="mod-configs" hidden>
+        <div class="manage-section-heading">
+          <div>
+            <h3>Configuraciones de mods</h3>
+            <p class="manage-description">Edita archivos de texto dentro de config/. Reinicia el servidor para que los mods apliquen los cambios.</p>
+          </div>
+          <button class="button button-quiet" id="refresh-mod-configs" type="button">Actualizar lista</button>
+        </div>
+        <div class="mod-config-editor">
+          <label class="field">
+            <span class="field-label">Archivo</span>
+            <select class="text-input" id="mod-config-file"><option value="">No hay archivos de configuración</option></select>
+          </label>
+          <div class="mod-config-modes" role="tablist" aria-label="Modo de edición">
+            <button class="manage-tab active" type="button" data-config-mode="controls" aria-selected="true">Ajustes</button>
+            <button class="manage-tab" type="button" data-config-mode="source" aria-selected="false">Archivo</button>
+          </div>
+          <p class="manage-description" id="mod-config-mode-note"></p>
+          <div class="mod-config-fields" id="mod-config-fields"></div>
+          <textarea class="text-input mod-config-content" id="mod-config-content" spellcheck="false" aria-label="Contenido de configuración" placeholder="Selecciona un archivo para editarlo…" disabled hidden></textarea>
+          <div class="mod-config-footer">
+            <span id="mod-config-status" class="manage-description" role="status"></span>
+            <button class="button button-primary" id="save-mod-config" type="button" disabled>Guardar configuración</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="manage-panel" data-panel="fabric-installer" hidden>
+        <div class="manage-section-heading">
+          <div>
+            <h3>Instalador CLI de Fabric</h3>
+            <p class="manage-description">Instala Fabric para la versión de Minecraft configurada en este servidor. El instalador se ejecuta de forma aislada y los archivos solo se aplican al servidor al completar la instalación.</p>
+          </div>
+          <button class="button button-primary" id="start-fabric-installer" type="button">Instalar Fabric</button>
+        </div>
+        <div class="installer-options">
+          <div>
+            <span class="detail-label">VERSIÓN DE MINECRAFT</span>
+            <strong class="detail-value" id="fabric-minecraft-version"></strong>
+          </div>
+          <label class="field">
+            <span class="field-label">Versión del cargador (opcional)</span>
+            <input class="text-input" id="fabric-loader-version" type="text" maxlength="40" placeholder="Última versión">
+          </label>
+        </div>
+        <p class="manage-description">Deja el cargador vacío para usar la última versión disponible. Se descargará también el servidor Minecraft correspondiente.</p>
+        <div class="installer-status" id="fabric-installer-status" role="status">El instalador CLI todavía no se ha ejecutado.</div>
+        <pre class="installer-output" id="fabric-installer-output" aria-live="polite">La salida del instalador aparecerá aquí.</pre>
+        <div class="installer-actions" id="fabric-installer-actions" hidden>
+          <button class="button button-quiet action-delete" id="cancel-fabric-installer" type="button">Cancelar instalación</button>
+          <button class="button button-primary" id="finish-fabric-installer" type="button">Aplicar Fabric al servidor</button>
+        </div>
+      </section>
+    </dialog>
+
+    <dialog class="modal user-modal" id="users-modal" aria-labelledby="users-title">
+      <div class="modal-heading">
+        <div><div class="eyebrow"><span class="eyebrow-line"></span> ACCESO AL PANEL</div><h2 id="users-title">Cuentas<span class="heading-period">.</span></h2>
+          <p>Asigna un rol y limita cada cuenta a servidores concretos.</p></div>
+        <button class="icon-button" id="close-users-modal" type="button" aria-label="Cerrar">×</button>
+      </div>
+      <div class="user-list" id="user-list"></div>
+      <form class="user-form" id="user-form">
+        <h3>Invitar cuenta</h3>
+        <label class="field"><span class="field-label">Usuario</span><input class="text-input" name="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" required></label>
+        <label class="field"><span class="field-label">Contraseña temporal</span><input class="text-input" name="password" type="password" minlength="12" maxlength="256" required></label>
+        <label class="field"><span class="field-label">Rol</span><select class="text-input" name="role"><option value="viewer">Solo lectura</option><option value="operator">Operador</option><option value="admin">Administrador</option></select></label>
+        <label class="field"><span class="field-label">Servidores permitidos (Ctrl/Cmd para varios)</span><select class="text-input" name="serverIds" id="user-server-ids" multiple size="5"></select></label>
+        <p class="manage-description">Los administradores pueden gestionar todos los servidores. Operador puede ejecutar acciones y cambiar recursos; solo lectura no puede escribir.</p>
+        <div class="form-error" id="user-form-error" role="alert" hidden></div>
+        <button class="button button-primary" type="submit">Crear cuenta</button>
+      </form>
+    </dialog>
+
+    <dialog class="modal alerts-modal" id="alerts-modal" aria-labelledby="alerts-title">
+      <div class="modal-heading"><div><div class="eyebrow"><span class="eyebrow-line"></span> ESTADO DEL HOST</div><h2 id="alerts-title">Alertas<span class="heading-period">.</span></h2></div>
+        <button class="icon-button" id="close-alerts-modal" type="button" aria-label="Cerrar">×</button></div>
+      <div class="alert-list" id="alert-list"></div>
+    </dialog>
+
+    <dialog class="modal dependency-modal" id="dependencies-modal" aria-labelledby="dependencies-title">
+      <div class="modal-heading"><div><div class="eyebrow"><span class="eyebrow-line"></span> CONFIGURACIÓN DEL HOST</div><h2 id="dependencies-title">Dependencias<span class="heading-period">.</span></h2>
+        <p id="host-dependency-platform"></p></div>
+        <button class="icon-button" id="close-dependencies-modal" type="button" aria-label="Cerrar">×</button></div>
+      <div class="dependency-list" id="host-dependency-list"></div>
+      <p class="manage-description" id="host-dependency-note" role="status" aria-live="polite"></p>
+      <div class="form-error" id="host-dependency-error" role="alert" hidden></div>
+      <button class="button button-primary" id="install-host-dependencies" type="button">Instalar dependencias faltantes</button>
+    </dialog>
+  </body>
+</html>

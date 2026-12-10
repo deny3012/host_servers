@@ -18,10 +18,15 @@ restauración no requieren Btrfs.
 
 ## Inicio
 
-En una instalación nueva, elige **Crear una** para registrar la cuenta
-propietaria `deny`. Una vez creada, el registro público se deshabilita; desde
-**Usuarios**, `deny` puede invitar cuentas con permisos limitados. La contraseña
-debe tener al menos 12 caracteres y no superar 256 bytes.
+En una instalación nueva, el panel genera un token de configuración inicial de
+un solo uso y lo muestra en los logs. Consúltalo y úsalo en **Crear una** para
+registrar la cuenta propietaria `deny`; sin ese token nadie puede reclamar la
+cuenta. Para conservarlo, se guarda en `data/bootstrap-token` con permisos
+privados. En Docker Compose puedes verlo con `docker compose logs panel`; en
+CasaOS, abre los logs del contenedor `minecraft-docker-manager`. Una vez creada
+la cuenta, el token se elimina y el registro se deshabilita. Desde **Usuarios**,
+`deny` puede invitar cuentas con permisos limitados. La contraseña debe tener
+al menos 12 caracteres y no superar 256 bytes.
 
 Las cuentas y sus roles se guardan en `data/users.json`. Si aún no existe
 `deny`, se podrá crear desde la página. Mantén el panel en `127.0.0.1` o en una
@@ -44,8 +49,9 @@ la raíz del proyecto:
 docker compose up -d --build
 ```
 
-Abre [http://127.0.0.1:3000](http://127.0.0.1:3000) y crea la cuenta propietaria
-`deny` como en una instalación normal. Compose conserva las cuentas,
+Abre los logs con `docker compose logs panel`, copia el token inicial y visita
+[http://127.0.0.1:3000](http://127.0.0.1:3000) para registrar la cuenta `deny`.
+Compose conserva las cuentas,
 configuración y copias del panel en el volumen `panel_data`; los mundos de
 Minecraft se guardan en los volúmenes Docker que crea el panel. Para cambiar el
 puerto publicado, define `PANEL_PORT` al ejecutar Compose, por ejemplo
@@ -79,10 +85,12 @@ panel como app personalizada con su icono y acceso web. Este manifiesto usa la
 imagen local que acabas de construir; no intentes instalarlo desde otro equipo
 sin construir primero esa imagen en el host CasaOS.
 
-Esta variante publica el puerto `3000` en las interfaces del host para que
-CasaOS y tus dispositivos puedan abrir la app. Cambia `published: "3000"` en
-el manifiesto si ese puerto ya está ocupado. Restringe el acceso a tu red de
-confianza y no expongas el panel directamente a Internet.
+Esta variante publica el puerto `3000` solo en `127.0.0.1`, así no envía
+credenciales ni cookies por HTTP a otros dispositivos. Para abrir el panel
+desde otro dispositivo, usa un túnel SSH o ponlo detrás de un proxy inverso
+HTTPS de confianza. Solo entonces configura `TRUST_PROXY=1`, y asegúrate de que
+el proxy sobrescribe `X-Forwarded-Proto` y no deja accesible directamente el
+puerto HTTP. No cambies el enlace a `0.0.0.0` para exponerlo a Internet.
 
 ### Abrir el panel desde otro PC por SSH
 

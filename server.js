@@ -62,6 +62,7 @@ const CONFIG_DIR = path.join(DATA_DIR, "configs");
 const AUTH_FILE = path.join(DATA_DIR, "auth.json");
 const AUTH_CONFIG_FILE = path.join(DATA_DIR, "admin.json");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
+const BOOTSTRAP_TOKEN_FILE = path.join(DATA_DIR, "bootstrap-token");
 const EVENTS_FILE = path.join(DATA_DIR, "events.json");
 const OWNER_USERNAME = "deny";
 const HOST = process.env.HOST || "127.0.0.1";
@@ -90,12 +91,54 @@ async function saveAuthUsers(users) {
   }
 }
 
+async function loadBootstrapToken() {
+  if (process.env.BOOTSTRAP_TOKEN) {
+    if (Buffer.byteLength(process.env.BOOTSTRAP_TOKEN) < 32 ||
+        Buffer.byteLength(process.env.BOOTSTRAP_TOKEN) > 256) {
+      throw new Error("BOOTSTRAP_TOKEN debe tener entre 32 y 256 bytes.");
+    }
+    return process.env.BOOTSTRAP_TOKEN;
+  }
+
+  try {
+    const token = (await fsp.readFile(BOOTSTRAP_TOKEN_FILE, "utf8")).trim();
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+      throw new Error(`${BOOTSTRAP_TOKEN_FILE} no contiene un token válido.`);
+    }
+    await fsp.chmod(BOOTSTRAP_TOKEN_FILE, 0o600);
+    return token;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+
+  const token = crypto.randomBytes(32).toString("base64url");
+  try {
+    await fsp.writeFile(BOOTSTRAP_TOKEN_FILE, `${token}\n`, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    return loadBootstrapToken();
+  }
+  console.warn(`Token de configuración inicial (solo para crear la cuenta deny): ${token}`);
+  return token;
+}
+
+async function removeBootstrapToken() {
+  try {
+    await fsp.rm(BOOTSTRAP_TOKEN_FILE, { force: true });
+  } catch (error) {
+    console.error(`No se pudo eliminar ${BOOTSTRAP_TOKEN_FILE}:`, error);
+  }
+}
+
 async function loadAuthenticator() {
   try {
     const users = JSON.parse(await fsp.readFile(USERS_FILE, "utf8"));
     if (!Array.isArray(users)) throw new Error(`${USERS_FILE} no contiene una lista válida de cuentas.`);
     await fsp.chmod(USERS_FILE, 0o600);
-    return createAuthenticator(users);
+    if (users.length > 0) {
+      await removeBootstrapToken();
+      return createAuthenticator(users);
+    }
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
@@ -111,6 +154,7 @@ async function loadAuthenticator() {
       const credentials = await createCredentials(config.username, config.password);
       await saveAuthUsers([credentials]);
       await fsp.rm(AUTH_CONFIG_FILE);
+      await removeBootstrapToken();
       return createAuthenticator([credentials]);
     }
     await fsp.rm(AUTH_CONFIG_FILE);
@@ -123,6 +167,7 @@ async function loadAuthenticator() {
     const auth = createAuthenticator([credentials]);
     if (credentials.username.toLowerCase() === OWNER_USERNAME) {
       await saveAuthUsers([credentials]);
+      await removeBootstrapToken();
       return auth;
     }
     await saveAuthUsers([]);
@@ -133,12 +178,13 @@ async function loadAuthenticator() {
   if (process.env.ADMIN_PASSWORD) {
     const credentials = await createCredentials(OWNER_USERNAME, process.env.ADMIN_PASSWORD);
     await saveAuthUsers([credentials]);
+    await removeBootstrapToken();
     console.warn(`ADMIN_PASSWORD se migró a la cuenta ${OWNER_USERNAME} en data/users.json; puedes quitarla del entorno.`);
     return createAuthenticator([credentials]);
   }
 
   await saveAuthUsers([]);
-  return createAuthenticator();
+  return createAuthenticator([], await loadBootstrapToken());
 }
 
 class HttpError extends Error {
@@ -2370,13 +2416,15 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "POST" && url.pathname === "/api/auth/register") {
     requireSameOrigin(req);
-    const { username, password } = requireObject(await readJson(req), "Indica un usuario y una contraseña.");
+    const { username, password, bootstrapToken } = requireObject(await readJson(req), "Indica el token, usuario y contraseña.");
     const token = await authenticator.register(
       username,
       password,
+      bootstrapToken,
       saveAuthUsers,
       req.socket.remoteAddress || "unknown"
     );
+    await removeBootstrapToken();
     res.setHeader("Set-Cookie", authenticator.cookie(token, isSecureRequest(req)));
     return sendJson(res, 201, { authenticated: true });
   }

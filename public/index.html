@@ -28,14 +28,16 @@
         </form>
         <form class="auth-form" id="register-form" hidden>
           <h1>Crear cuenta<span class="heading-period">.</span></h1>
-          <p>Esta es la única cuenta autorizada para administrar los servidores.</p>
+          <p>El token de un solo uso evita que otra persona reclame la cuenta propietaria antes que tú.</p>
+          <label class="field-label" for="register-bootstrap-token">Token inicial</label>
+          <input class="text-input" id="register-bootstrap-token" name="bootstrapToken" type="password" minlength="32" maxlength="256" autocomplete="off" required>
           <label class="field-label" for="register-username">Usuario</label>
           <input class="text-input" id="register-username" name="username" type="text" value="deny" minlength="3" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" autocomplete="username" readonly required>
           <label class="field-label" for="register-password">Contraseña</label>
           <input class="text-input" id="register-password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
           <label class="field-label" for="register-password-confirm">Repite la contraseña</label>
           <input class="text-input" id="register-password-confirm" name="passwordConfirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
-          <p class="auth-hint">El usuario debe tener entre 3 y 32 caracteres. La contraseña, al menos 12.</p>
+          <p class="auth-hint">Obtén el token en los logs del panel. El usuario es deny y la contraseña debe tener al menos 12 caracteres.</p>
           <div class="form-error" id="register-error" role="alert" hidden></div>
           <button class="button button-primary" id="register-submit" type="submit">Crear cuenta y entrar</button>
           <button class="auth-switch" id="show-login" type="button">¿Ya tienes cuenta? Iniciar sesión</button>

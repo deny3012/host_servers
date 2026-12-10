@@ -82,12 +82,17 @@ async function createCredentials(username, password) {
   };
 }
 
-function createAuthenticator(initialCredentials = null) {
+function createAuthenticator(initialCredentials = null, bootstrapToken = null) {
   const users = validateCredentialList(initialCredentials);
   const sessions = new Map();
   const loginAttempts = new Map();
   const registrationAttempts = new Map();
   let registering = false;
+  let expectedBootstrapToken = bootstrapToken;
+  if (users.size === 0 &&
+      (typeof expectedBootstrapToken !== "string" || Buffer.byteLength(expectedBootstrapToken) < 32)) {
+    throw new Error("Se necesita un token de configuración inicial de al menos 32 bytes.");
+  }
 
   function createSession(now, username) {
     for (const [token, session] of sessions) {
@@ -136,7 +141,7 @@ function createAuthenticator(initialCredentials = null) {
       return users.size === 0;
     },
 
-    async register(username, password, persistUsers, address) {
+    async register(username, password, submittedBootstrapToken, persistUsers, address) {
       const now = Date.now();
       if (registering) {
         throw authError(409, "Ya hay otro registro en curso. Inténtalo de nuevo.");
@@ -148,11 +153,18 @@ function createAuthenticator(initialCredentials = null) {
       const normalizedUsername = normalizeUsername(username);
       validatePassword(password);
       checkRegistrationLimit(address, now);
-      if (normalizedUsername !== OWNER_USERNAME) {
-        throw authError(403, `El único usuario permitido es ${OWNER_USERNAME}.`);
-      }
       if (users.size > 0) {
         throw authError(409, "La cuenta única ya está configurada; no se permiten más registros.");
+      }
+      if (typeof submittedBootstrapToken !== "string" || Buffer.byteLength(submittedBootstrapToken) > 256 ||
+          !crypto.timingSafeEqual(
+            crypto.createHash("sha256").update(submittedBootstrapToken || "").digest(),
+            crypto.createHash("sha256").update(expectedBootstrapToken).digest()
+          )) {
+        throw authError(403, "El token de configuración inicial no es válido.");
+      }
+      if (normalizedUsername !== OWNER_USERNAME) {
+        throw authError(403, `El único usuario permitido es ${OWNER_USERNAME}.`);
       }
 
       registering = true;
@@ -168,6 +180,7 @@ function createAuthenticator(initialCredentials = null) {
         }));
         await persistUsers(nextUsers);
         users.set(record.username, ownerRecord);
+        expectedBootstrapToken = null;
         return createSession(now, record.username);
       } finally {
         registering = false;

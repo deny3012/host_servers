@@ -17,7 +17,11 @@ services:
       - "${PANEL_BIND_IP:-127.0.0.1}:${PANEL_PORT:-3000}:3000"
     volumes:
       - panel_data:/app/data
-      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
 
 volumes:
   panel_data:

@@ -140,6 +140,11 @@ Anfitrión y contenedor (la misma ruta en ambos campos):
 /var/run/docker.sock
 ```
 
+Este montaje es obligatorio y debe quedar en modo lectura/escritura. Sin él,
+el panel no puede administrar Docker, sin importar cómo se haya instalado. Los
+archivos Compose del proyecto incluyen el montaje y fallan durante el inicio si
+el socket no existe en el host, en vez de crear una carpeta vacía por error.
+
 **Variables de entorno** — añade cada línea como un par Clave/Valor:
 
 ```text

@@ -78,27 +78,92 @@ y cambia la visibilidad a **Public** para que CasaOS pueda descargarla sin
 credenciales.
 
 En CasaOS abre **App Store → Instalación personalizada** y completa el
-formulario:
+formulario. Cada bloque de abajo tiene el botón de copiar de GitHub.
 
-| Campo | Valor |
-|---|---|
-| Imagen Docker | `ghcr.io/deny3012/host_servers` |
-| Tag | `latest` |
-| Título | `Minecraft Docker Manager` |
-| URL del icono | `https://raw.githubusercontent.com/deny3012/host_servers/main/casaos/icon.svg` |
-| Web UI | `http://<IP_DE_CASAOS>:3000/` |
-| Red | `bridge` |
-| Puerto | Host `3000` → contenedor `3000`, TCP |
-| Volumen de datos | `/DATA/AppData/host_servers:/app/data` |
-| Socket Docker | `/var/run/docker.sock:/var/run/docker.sock` |
-| Reinicio | `unless-stopped` |
-| Nombre del contenedor | `minecraft-docker-manager` |
+**Imagen Docker**
 
-Añade estas variables de entorno: `HOST=0.0.0.0`, `PORT=3000` y
-`DATA_DIR=/app/data`. Deja **Privileged**, dispositivos, capacidades y comando
-adicional sin configurar. El montaje del socket Docker ya otorga al panel
-control administrativo práctico sobre el host. La primera vez, consulta los
-logs del contenedor para obtener el token de registro de un solo uso.
+```text
+ghcr.io/deny3012/host_servers
+```
+
+**Tag**
+
+```text
+latest
+```
+
+**Título**
+
+```text
+Minecraft Docker Manager
+```
+
+**URL del icono**
+
+```text
+https://raw.githubusercontent.com/deny3012/host_servers/main/casaos/icon.svg
+```
+
+**Web UI** — reemplaza `IP_DE_CASAOS` por la dirección a la que accedes a
+CasaOS:
+
+```text
+http://IP_DE_CASAOS:3000/
+```
+
+Elige la red `bridge`. Para el puerto, escribe `3000` tanto en **Anfitrión**
+como en **Contenedor**, y elige `TCP`:
+
+```text
+3000
+```
+
+**Volumen de datos** — pon cada ruta en su campo correspondiente:
+
+Anfitrión:
+
+```text
+/DATA/AppData/host_servers
+```
+
+Contenedor:
+
+```text
+/app/data
+```
+
+**Socket Docker** — añade otro volumen:
+
+Anfitrión y contenedor (la misma ruta en ambos campos):
+
+```text
+/var/run/docker.sock
+```
+
+**Variables de entorno** — añade cada línea como un par Clave/Valor:
+
+```text
+HOST=0.0.0.0
+PORT=3000
+DATA_DIR=/app/data
+```
+
+**Política de reinicio**
+
+```text
+unless-stopped
+```
+
+**Nombre del contenedor**
+
+```text
+minecraft-docker-manager
+```
+
+Deja **Privileged**, dispositivos, capacidades y comando adicional sin
+configurar. El montaje del socket Docker ya otorga al panel control
+administrativo práctico sobre el host. La primera vez, consulta los logs del
+contenedor para obtener el token de registro de un solo uso.
 
 Este formulario publica HTTP en la red local: úsalo solo en una LAN de
 confianza y no reenvíes el puerto `3000` desde el router. Para acceso remoto,

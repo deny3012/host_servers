@@ -1,16 +1,16 @@
 :root {
   color-scheme: dark;
-  --bg: #101612;
-  --panel: #171f1a;
-  --panel-raised: #1a241e;
-  --border: #28332b;
-  --text: #edf2ed;
-  --muted: #87938a;
-  --green: #83e27e;
-  --green-dark: #172c1c;
-  --lime: #c6e878;
-  --amber: #e4bc69;
-  --red: #ed7774;
+  --bg: #0d1310;
+  --panel: #141d17;
+  --panel-raised: #1a261d;
+  --border: #2a392e;
+  --text: #edf4ee;
+  --muted: #98a69a;
+  --green: #9be58e;
+  --green-dark: #1b3321;
+  --lime: #d4eb91;
+  --amber: #e8c276;
+  --red: #f07f7b;
   --mono: "DM Mono", monospace;
   --sans: "DM Sans", sans-serif;
 }
@@ -431,20 +431,6 @@ h1 { margin: 13px 0 6px; font-size: clamp(34px, 4vw, 43px); line-height: 1.1; le
 }
 
 /* Pulido visual general */
-:root {
-  --bg: #0d1310;
-  --panel: #141d17;
-  --panel-raised: #1a261d;
-  --border: #2a392e;
-  --text: #edf4ee;
-  --muted: #98a69a;
-  --green: #9be58e;
-  --green-dark: #1b3321;
-  --lime: #d4eb91;
-  --amber: #e8c276;
-  --red: #f07f7b;
-}
-
 body {
   min-height: 100vh;
   background: radial-gradient(ellipse at 78% -18%, #233528 0, transparent 39%), var(--bg);
@@ -836,11 +822,11 @@ input[type="file"]::file-selector-button {
 .notice { border-radius: 10px; }
 .page-footer { line-height: 1.6; }
 
-@media (max-width: 960px) {
+@media (max-width: 1150px) {
   .server-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 800px) {
-  .server-details { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
+  .server-details { row-gap: 12px; }
   .manage-panel { min-height: 0; }
   .manage-section-heading { align-items: flex-start; }
   .manage-section-heading .button { white-space: nowrap; }
@@ -869,6 +855,10 @@ input[type="file"]::file-selector-button {
   .addon-search-result { gap: 10px; }
   .addon-search-result-icon { width: 42px; height: 42px; }
   .addon-search-result .button { width: 100%; }
+}
+
+@media (max-width: 760px) {
+  .server-grid { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {

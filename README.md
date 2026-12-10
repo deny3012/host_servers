@@ -68,29 +68,45 @@ administrativo sobre el host. Usa esta configuración solo con una cuenta
 administradora de confianza y mantén el acceso al panel restringido. No montes
 el socket en paneles expuestos a usuarios no confiables.
 
-### Instalar como app personalizada en CasaOS
+### Instalar desde el menú de CasaOS
 
-Para que el panel tenga su propio icono en CasaOS, primero copia el proyecto al
-host CasaOS y construye allí la imagen local:
+El workflow [Publish CasaOS container](./.github/workflows/publish-container.yml)
+publica automáticamente en GitHub Container Registry una imagen multi-arquitectura
+(`amd64` y `arm64`) al subir cambios a `main` o una etiqueta `v*`. Tras la
+primera ejecución, abre **GitHub → Packages → host_servers → Package settings**
+y cambia la visibilidad a **Public** para que CasaOS pueda descargarla sin
+credenciales.
 
-```sh
-git clone https://github.com/deny3012/host_servers.git
-cd host_servers
-docker compose build panel
-```
+En CasaOS abre **App Store → Instalación personalizada** y completa el
+formulario:
 
-Después, en CasaOS abre **App Store → Custom Install** y carga o pega el
-contenido de [`compose.casaos.yaml`](./compose.casaos.yaml). CasaOS instalará el
-panel como app personalizada con su icono y acceso web. Este manifiesto usa la
-imagen local que acabas de construir; no intentes instalarlo desde otro equipo
-sin construir primero esa imagen en el host CasaOS.
+| Campo | Valor |
+|---|---|
+| Imagen Docker | `ghcr.io/deny3012/host_servers` |
+| Tag | `latest` |
+| Título | `Minecraft Docker Manager` |
+| URL del icono | `https://raw.githubusercontent.com/deny3012/host_servers/main/casaos/icon.svg` |
+| Web UI | `http://<IP_DE_CASAOS>:3000/` |
+| Red | `bridge` |
+| Puerto | Host `3000` → contenedor `3000`, TCP |
+| Volumen de datos | `/DATA/AppData/host_servers:/app/data` |
+| Socket Docker | `/var/run/docker.sock:/var/run/docker.sock` |
+| Reinicio | `unless-stopped` |
+| Nombre del contenedor | `minecraft-docker-manager` |
 
-Esta variante publica el puerto `3000` solo en `127.0.0.1`, así no envía
-credenciales ni cookies por HTTP a otros dispositivos. Para abrir el panel
-desde otro dispositivo, usa un túnel SSH o ponlo detrás de un proxy inverso
-HTTPS de confianza. Solo entonces configura `TRUST_PROXY=1`, y asegúrate de que
-el proxy sobrescribe `X-Forwarded-Proto` y no deja accesible directamente el
-puerto HTTP. No cambies el enlace a `0.0.0.0` para exponerlo a Internet.
+Añade estas variables de entorno: `HOST=0.0.0.0`, `PORT=3000` y
+`DATA_DIR=/app/data`. Deja **Privileged**, dispositivos, capacidades y comando
+adicional sin configurar. El montaje del socket Docker ya otorga al panel
+control administrativo práctico sobre el host. La primera vez, consulta los
+logs del contenedor para obtener el token de registro de un solo uso.
+
+Este formulario publica HTTP en la red local: úsalo solo en una LAN de
+confianza y no reenvíes el puerto `3000` desde el router. Para acceso remoto,
+usa un túnel SSH o un proxy inverso HTTPS de confianza. En ese caso configura
+`TRUST_PROXY=1` únicamente si el proxy sobrescribe `X-Forwarded-Proto` y bloquea
+el acceso directo al puerto HTTP. El archivo
+[`compose.casaos.yaml`](./compose.casaos.yaml) ofrece la misma imagen con el
+puerto limitado a `127.0.0.1`.
 
 ### Abrir el panel desde otro PC por SSH
 

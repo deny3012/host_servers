@@ -2,7 +2,7 @@ name: host_servers
 
 services:
   panel:
-    image: minecraft-docker-manager:local
+    image: ghcr.io/deny3012/host_servers:latest
     container_name: minecraft-docker-manager
     restart: unless-stopped
     init: true

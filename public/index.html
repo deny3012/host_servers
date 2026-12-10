@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#111b16">
     <title>Bloque — Servidores Minecraft</title>
-    <link rel="stylesheet" href="/styles.css?v=20261015-2">
+    <link rel="stylesheet" href="/styles.css?v=20261031-1">
     <script src="/app.js?v=20261015-3" defer></script>
   </head>
   <body>
@@ -63,7 +63,7 @@
 
       <main class="main-content">
         <header class="topbar">
-          <div class="breadcrumb"><span>Panel</span><span class="crumb-divider">/</span><strong>Servidores</strong></div>
+          <div class="breadcrumb"><span>Panel</span><span class="crumb-divider">/</span><strong id="breadcrumb-current">Servidores</strong></div>
           <div class="topbar-actions">
             <div class="topbar-status" id="docker-status"><span class="pulse-dot"></span> Docker conectado</div>
             <button class="button button-quiet" id="open-alerts" type="button">Alertas <span id="alert-count">0</span></button>
@@ -73,7 +73,7 @@
           </div>
         </header>
 
-        <section class="page">
+        <section class="page" id="home-page">
           <div class="page-heading">
             <div>
               <div class="eyebrow"><span class="eyebrow-line"></span> TU INFRAESTRUCTURA</div>
@@ -184,6 +184,37 @@
           </div>
         </div>
 
+        <label class="field" for="server-image">
+          <span class="field-label">Imagen Java de Docker</span>
+          <select class="text-input" id="server-image" name="image">
+            <option value="itzg/minecraft-server:latest">Automática (última estable)</option>
+            <option value="itzg/minecraft-server:java8">Java 8 — Eclipse Temurin Ubuntu</option>
+            <option value="itzg/minecraft-server:java8-alpine">Java 8 — Alpine</option>
+            <option value="itzg/minecraft-server:java8-graalvm-ce">Java 8 — GraalVM CE</option>
+            <option value="itzg/minecraft-server:java11">Java 11 — Eclipse Temurin Ubuntu</option>
+            <option value="itzg/minecraft-server:java11-alpine">Java 11 — Alpine</option>
+            <option value="itzg/minecraft-server:java17">Java 17 — Eclipse Temurin Ubuntu</option>
+            <option value="itzg/minecraft-server:java17-alpine">Java 17 — Alpine</option>
+            <option value="itzg/minecraft-server:java17-graalvm">Java 17 — GraalVM</option>
+            <option value="itzg/minecraft-server:java21">Java 21 — Eclipse Temurin Ubuntu</option>
+            <option value="itzg/minecraft-server:java21-alpine">Java 21 — Alpine</option>
+            <option value="itzg/minecraft-server:java21-graalvm">Java 21 — GraalVM</option>
+            <option value="itzg/minecraft-server:java24">Java 24 — Eclipse Temurin Ubuntu</option>
+            <option value="itzg/minecraft-server:java24-graalvm">Java 24 — GraalVM</option>
+            <option value="itzg/minecraft-server:java25">Java 25 — Eclipse Temurin Ubuntu</option>
+            <option value="itzg/minecraft-server:java25-alpine">Java 25 — Alpine</option>
+            <option value="itzg/minecraft-server:java25-graalvm">Java 25 — GraalVM</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Protocolo del puerto del juego</span>
+          <select class="text-input" name="protocol">
+            <option value="tcp" selected>TCP</option>
+            <option value="udp">UDP</option>
+            <option value="both">TCP y UDP</option>
+          </select>
+        </label>
+
         <div class="field-row">
           <div class="field">
             <label class="field-label" for="server-memory-limit">Límite RAM de Docker</label>
@@ -228,25 +259,42 @@
       </form>
     </dialog>
 
-    <dialog class="modal management-modal" id="manage-modal" aria-labelledby="manage-title">
+    <dialog class="modal addon-version-dialog" id="addon-version-modal" aria-labelledby="addon-version-title">
+      <div class="modal-heading">
+        <div>
+          <div class="eyebrow"><span class="eyebrow-line"></span> VERSIONES COMPATIBLES</div>
+          <h2 id="addon-version-title">Elegir versión<span class="heading-period">.</span></h2>
+          <p id="addon-version-description"></p>
+        </div>
+      </div>
+      <div class="addon-version-choices" id="addon-version-choices" role="radiogroup" aria-label="Versiones disponibles"></div>
+      <div class="modal-actions">
+        <button class="button button-quiet" id="cancel-addon-version" type="button">Cancelar</button>
+        <button class="button button-primary" id="confirm-addon-version" type="button" disabled>Instalar versión</button>
+      </div>
+    </dialog>
+
+    <section class="management-page" id="manage-view" aria-labelledby="manage-title" hidden>
       <button class="addon-notification" id="addon-notification" type="button" popover="manual" role="status" aria-live="polite">
         <span class="addon-notification-icon" aria-hidden="true"></span>
         <span class="addon-notification-text"></span>
       </button>
-      <div class="modal-heading">
+      <div class="manage-page-heading">
         <div>
           <div class="eyebrow"><span class="eyebrow-line"></span> HERRAMIENTAS DEL SERVIDOR</div>
-          <h2 id="manage-title">Administrar servidor<span class="heading-period">.</span></h2>
+          <h1 id="manage-title">Administrar servidor<span class="heading-period">.</span></h1>
           <p id="manage-server-subtitle"></p>
         </div>
-        <button class="icon-button" id="close-manage-modal" type="button" aria-label="Cerrar">×</button>
+        <button class="button button-quiet" id="back-to-servers" type="button">← Volver a servidores</button>
       </div>
 
       <nav class="manage-tabs" aria-label="Herramientas del servidor">
         <button type="button" class="manage-tab active" data-tab="console">Consola</button>
         <button type="button" class="manage-tab" data-tab="players">Jugadores</button>
         <button type="button" class="manage-tab" data-tab="properties">Propiedades</button>
+        <button type="button" class="manage-tab" data-tab="ports">Puertos</button>
         <button type="button" class="manage-tab" data-tab="resources">Recursos y versión</button>
+        <button type="button" class="manage-tab" data-tab="launch">Arranque Java</button>
         <button type="button" class="manage-tab" data-tab="backups">Copias</button>
         <button type="button" class="manage-tab" data-tab="files">Archivos</button>
         <button type="button" class="manage-tab" data-tab="addons" id="addons-tab" hidden></button>
@@ -359,13 +407,39 @@
         </form>
       </section>
 
+      <section class="manage-panel" data-panel="ports" hidden>
+        <div class="manage-section-heading">
+          <div>
+            <h3>Puertos publicados</h3>
+            <p class="manage-description">Agrega, cambia o quita puertos del host hacia el contenedor. Guardar reinicia el contenedor Docker y deja Minecraft iniciado.</p>
+          </div>
+          <button class="button button-quiet" id="add-port-mapping" type="button">+ Agregar puerto</button>
+        </div>
+        <p class="field-hint">El puerto del contenedor es el que usa el servicio dentro del servidor. TCP y UDP en el mismo puerto se pueden publicar juntos.</p>
+        <form id="ports-form">
+          <div class="port-mappings" id="port-mappings"></div>
+          <div class="form-error" id="ports-error" role="alert" hidden></div>
+          <div class="modal-actions">
+            <button class="button button-primary" id="save-ports" type="submit">Guardar puertos</button>
+          </div>
+        </form>
+      </section>
+
       <section class="manage-panel" data-panel="resources" hidden>
         <div class="manage-section-heading">
           <div>
             <h3>Uso y límites</h3>
-            <p class="manage-description">Métricas de Docker y del host. Los límites se aplican al contenedor en ejecución.</p>
+            <p class="manage-description">Uso en tiempo real y últimos 10 minutos. Los límites se aplican al contenedor en ejecución.</p>
           </div>
           <button class="button button-quiet" id="refresh-resources" type="button">Actualizar</button>
+        </div>
+        <div class="resource-chart-panel">
+          <div class="resource-chart-heading">
+            <div><strong>Historial de uso</strong><span>Porcentaje de la capacidad del contenedor</span></div>
+            <span id="resource-updated" class="resource-updated">Esperando datos…</span>
+          </div>
+          <canvas id="resource-chart" role="img" aria-label="Historial de uso de CPU y memoria del servidor"></canvas>
+          <div class="resource-chart-legend"><span><i class="resource-legend-cpu"></i>CPU</span><span><i class="resource-legend-memory"></i>Memoria</span></div>
         </div>
         <div class="resource-metrics" id="resource-metrics"></div>
         <form class="resource-form" id="resource-form">
@@ -401,6 +475,96 @@
         <form class="resource-form schedule-form" id="schedule-form">
           <label class="field"><span class="field-label">Hora local</span><input class="text-input" name="restartAt" type="time"></label>
           <button class="button button-quiet" type="submit">Guardar horario</button>
+        </form>
+      </section>
+
+      <section class="manage-panel" data-panel="launch" hidden>
+        <h3>Arranque Java</h3>
+        <p class="manage-description">Ajusta el heap y las opciones de la JVM. El límite Docker debe dejar al menos 1 GB por encima de Xmx. Guardar recrea el contenedor para aplicar los cambios; si estaba detenido, seguirá detenido.</p>
+        <form class="launch-form" id="launch-form">
+          <div class="launch-template-picker field-wide">
+            <label class="field">
+              <span class="field-label">Plantilla para este host</span>
+              <select class="text-input" id="launch-template">
+                <option value="">Configuración personalizada</option>
+                <option value="economy">Ahorro · Vanilla/Paper</option>
+                <option value="recommended">Recomendada · Vanilla/Paper</option>
+                <option value="light-mods">Mods ligeros · Fabric/Forge</option>
+              </select>
+            </label>
+            <button class="button button-quiet" id="apply-launch-template" type="button">Cargar plantilla</button>
+            <p class="field-hint" id="launch-template-description" aria-live="polite">Las plantillas rellenan los controles; pulsa “Guardar y aplicar” para ejecutarlas.</p>
+          </div>
+          <label class="field">
+            <span class="field-label">Heap inicial (Xms)</span>
+            <select class="text-input" name="initialMemory">
+              <option value="1G">1 GB</option><option value="2G">2 GB</option><option value="3G">3 GB</option><option value="4G">4 GB</option>
+              <option value="5G">5 GB</option><option value="6G">6 GB</option><option value="7G">7 GB</option><option value="8G">8 GB</option>
+              <option value="9G">9 GB</option><option value="10G">10 GB</option><option value="11G">11 GB</option><option value="12G">12 GB</option>
+              <option value="13G">13 GB</option><option value="14G">14 GB</option><option value="15G">15 GB</option><option value="16G">16 GB</option>
+              <option value="17G">17 GB</option><option value="18G">18 GB</option><option value="19G">19 GB</option><option value="20G">20 GB</option>
+              <option value="21G">21 GB</option><option value="22G">22 GB</option><option value="23G">23 GB</option><option value="24G">24 GB</option>
+              <option value="25G">25 GB</option><option value="26G">26 GB</option><option value="27G">27 GB</option><option value="28G">28 GB</option>
+              <option value="29G">29 GB</option><option value="30G">30 GB</option><option value="31G">31 GB</option><option value="32G">32 GB</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Heap máximo (Xmx)</span>
+            <select class="text-input" name="maxMemory">
+              <option value="1G">1 GB</option><option value="2G">2 GB</option><option value="3G">3 GB</option><option value="4G">4 GB</option>
+              <option value="5G">5 GB</option><option value="6G">6 GB</option><option value="7G">7 GB</option><option value="8G">8 GB</option>
+              <option value="9G">9 GB</option><option value="10G">10 GB</option><option value="11G">11 GB</option><option value="12G">12 GB</option>
+              <option value="13G">13 GB</option><option value="14G">14 GB</option><option value="15G">15 GB</option><option value="16G">16 GB</option>
+              <option value="17G">17 GB</option><option value="18G">18 GB</option><option value="19G">19 GB</option><option value="20G">20 GB</option>
+              <option value="21G">21 GB</option><option value="22G">22 GB</option><option value="23G">23 GB</option><option value="24G">24 GB</option>
+              <option value="25G">25 GB</option><option value="26G">26 GB</option><option value="27G">27 GB</option><option value="28G">28 GB</option>
+              <option value="29G">29 GB</option><option value="30G">30 GB</option><option value="31G">31 GB</option><option value="32G">32 GB</option>
+            </select>
+          </label>
+          <div class="launch-options-heading field-wide">
+            <div>
+              <h4>Opciones de JVM</h4>
+              <p class="manage-description">Activa solo las opciones que quieras aplicar.</p>
+            </div>
+          </div>
+          <div class="launch-option-toolbar field-wide">
+            <label class="launch-search-wrap">
+              <span aria-hidden="true">⌕</span>
+              <input class="text-input" id="launch-option-search" type="search" placeholder="Buscar opciones" autocomplete="off">
+            </label>
+            <label class="visually-hidden" for="launch-option-category">Filtrar opciones</label>
+            <select class="text-input launch-category" id="launch-option-category">
+              <option value="all">Todas las opciones</option>
+              <option value="Rendimiento">Rendimiento</option>
+              <option value="Memoria">Memoria</option>
+              <option value="Red">Red</option>
+            </select>
+          </div>
+          <div class="launch-option-list field-wide" id="launch-option-list" aria-live="polite"></div>
+          <label class="field field-wide">
+            <span class="field-label">Argumentos después del JAR</span>
+            <input class="text-input" name="extraArgs" maxlength="2048" placeholder="nogui">
+            <span class="field-hint">Por ejemplo, <code>nogui</code>. Se pasan al servidor Minecraft.</span>
+          </label>
+          <details class="launch-advanced field-wide">
+            <summary>Opciones personalizadas</summary>
+            <p class="field-hint">Para flags que no estén en la lista. No incluyas -Xms, -Xmx ni -jar.</p>
+            <label class="field">
+              <span class="field-label">Opciones JVM -XX</span>
+              <textarea class="text-input launch-options" name="customJvmXxOptions" rows="3" maxlength="2048" placeholder="-XX:MaxMetaspaceSize=512M"></textarea>
+            </label>
+            <label class="field">
+              <span class="field-label">Otras opciones JVM</span>
+              <textarea class="text-input launch-options" name="customJvmOptions" rows="3" maxlength="2048" placeholder="-Djava.net.preferIPv4Stack=true"></textarea>
+            </label>
+          </details>
+          <details class="launch-preview field-wide">
+            <summary>Vista previa del comando <span>Ver el comando que ejecutará el contenedor</span></summary>
+            <pre id="launch-command-preview" aria-live="polite">java -Xms2G -Xmx2G -jar JAR_ELEGIDO_POR_ITZG</pre>
+          </details>
+          <div class="modal-actions field-wide">
+            <button class="button button-primary" type="submit">Guardar y aplicar</button>
+          </div>
         </form>
       </section>
 
@@ -451,19 +615,15 @@
             <button class="button button-primary" id="restart-addons-server" type="button">Reiniciar servidor</button>
           </div>
         </div>
-        <form class="addon-form" id="addon-form">
-          <label class="field">
-            <span class="field-label">Archivo .jar</span>
-            <input class="text-input" id="addon-file" name="file" type="file" accept=".jar,application/java-archive" multiple required>
-          </label>
-          <button class="button button-primary" id="upload-addon" type="submit">Subir archivos</button>
-        </form>
         <form class="addon-search-form" id="addon-search-form" novalidate>
           <label class="field">
             <span class="field-label">Buscar en Modrinth</span>
-            <input class="text-input" id="addon-search-query" name="query" type="search" maxlength="80" placeholder="Nombre de mod o plugin">
+            <input class="text-input" id="addon-search-query" name="query" type="search" maxlength="80" placeholder="Buscar por nombre o palabra clave" autocomplete="off">
           </label>
-          <div class="addon-search-filters">
+          <button class="button button-primary" id="search-addons" type="submit">Buscar</button>
+          <details class="addon-search-advanced">
+            <summary>Filtros avanzados <span id="addon-filter-count">Sin filtros</span></summary>
+            <div class="addon-search-filters">
             <label class="field">
               <span class="field-label">Categoría</span>
               <select class="text-input" id="addon-search-category" name="category">
@@ -513,19 +673,41 @@
               <input id="addon-search-open-source" name="openSource" type="checkbox">
               <span>Solo proyectos de código abierto</span>
             </label>
-          </div>
-          <button class="button button-primary" id="search-addons" type="submit">Buscar</button>
+              <button class="button button-quiet addon-search-reset" id="reset-addon-filters" type="button">Restablecer filtros</button>
+            </div>
+          </details>
         </form>
         <label class="addon-search-checkbox addon-dependency-option">
           <input id="addon-install-dependencies" type="checkbox" checked>
-          <span>Instalar automáticamente las dependencias obligatorias compatibles</span>
+          <span>Instalar también las dependencias obligatorias compatibles</span>
         </label>
-        <p class="manage-description">Al abrir el catálogo se muestran proyectos compatibles con la versión y el cargador del servidor. Puedes acotar por categoría y escribir para buscar un proyecto concreto.</p>
+        <div class="addon-batch-actions">
+          <span class="addon-batch-count" id="addon-batch-count">0 seleccionados</span>
+          <button class="button button-primary" id="install-selected-addons" type="button" disabled>Instalar seleccionados</button>
+        </div>
+        <p class="manage-description addon-catalog-note">El catálogo filtra automáticamente por Minecraft <strong id="addon-game-version"></strong> y por el cargador de este servidor.</p>
         <p class="manage-description" id="addon-search-status" role="status" aria-live="polite"></p>
         <div class="addon-search-results" id="addon-search-results"></div>
         <button class="button button-quiet addon-search-more" id="addon-search-more" type="button" hidden>Cargar más resultados</button>
-        <p class="manage-description">El archivo se guarda en el volumen Docker del servidor. Reinícialo para cargar cambios; usa solo archivos de fuentes confiables.</p>
+        <div class="addon-installed-heading">
+          <div>
+            <h4>Instalados en este servidor</h4>
+            <p class="manage-description">Los cambios se aplican al reiniciar el servidor.</p>
+          </div>
+          <span class="addon-installed-count" id="addon-installed-count">0</span>
+        </div>
         <div class="addon-list" id="addon-list"></div>
+        <details class="addon-manual-upload">
+          <summary>Subir un archivo JAR propio</summary>
+          <p class="manage-description">Usa archivos de fuentes confiables y compatibles con el cargador y la versión de Minecraft.</p>
+          <form class="addon-form" id="addon-form">
+            <label class="field">
+              <span class="field-label">Archivo .jar</span>
+              <input class="text-input" id="addon-file" name="file" type="file" accept=".jar,application/java-archive" multiple required>
+            </label>
+            <button class="button button-primary" id="upload-addon" type="submit">Subir archivos</button>
+          </form>
+        </details>
       </section>
 
       <section class="manage-panel" data-panel="mod-configs" hidden>
@@ -581,7 +763,7 @@
           <button class="button button-primary" id="finish-fabric-installer" type="button">Aplicar Fabric al servidor</button>
         </div>
       </section>
-    </dialog>
+    </section>
 
     <dialog class="modal user-modal" id="users-modal" aria-labelledby="users-title">
       <div class="modal-heading">

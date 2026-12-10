@@ -15,6 +15,7 @@ const { createAuthenticator, createCredentials } = require("./auth");
 const {
   downloadJar: downloadModrinthJar,
   checkAddonUpdates,
+  findCompatibleInstallChoices,
   findCompatibleInstallPlan,
   resolveMinecraftVersion,
   searchProjects
@@ -27,9 +28,11 @@ const {
   validateAddonFileName,
   validateModConfigPath,
   validateCreateInput,
+  validatePortMappings,
   validatePlayerName,
   validateServerProperties,
   validateResources,
+  validateLaunchSettings,
   validateServerFilePath
 } = require("./validation");
 
@@ -46,7 +49,11 @@ const INSTALLER_LABEL = "com.minecraft-docker-manager.fabric-installer";
 const INSTALLER_SERVER_ID_LABEL = "com.minecraft-docker-manager.server-id";
 const IMAGE = "itzg/minecraft-server:latest";
 const MAX_ADDON_SIZE = 100 * 1024 * 1024;
+const MAX_MOD_CONFIG_SIZE = 256 * 1024;
+const MAX_MOD_CONFIG_REQUEST_SIZE = MAX_MOD_CONFIG_SIZE * 6 + 8192;
 const MAX_BACKUP_UPLOAD_SIZE = 5 * 1024 * 1024 * 1024;
+const MAX_BACKUP_ARCHIVE_ENTRIES = 100_000;
+const MAX_BACKUP_EXPANDED_SIZE = 64 * 1024 ** 3;
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, "data"));
 const BACKUP_DIR = path.join(DATA_DIR, "backups");
 const SERVER_DATA_DIR = path.join(DATA_DIR, "servers");
@@ -59,6 +66,7 @@ const EVENTS_FILE = path.join(DATA_DIR, "events.json");
 const OWNER_USERNAME = "deny";
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 3000);
+const SUPPORTED_NODE_MAJORS = new Set([22, 24, 26]);
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65_535) {
   throw new Error("PORT debe ser un número entero entre 1 y 65535.");
 }
@@ -156,6 +164,10 @@ async function docker(args, options = {}) {
     const detail = (error.stderr || error.message || "Error desconocido").trim();
     throw new HttpError(502, `Docker no pudo completar la operación: ${detail}`);
   }
+}
+
+function rconCli(containerName, args, options = {}) {
+  return docker(["exec", "--env", "RCON_HOST=127.0.0.1", containerName, "rcon-cli", ...args], options);
 }
 
 async function executablePath(command) {
@@ -286,7 +298,7 @@ function runDockerStream(args, direction, archivePath) {
 }
 
 async function withServerLock(id, operation) {
-  if (SERVER_LOCKS.has(id)) throw new HttpError(409, "Ya hay otra operación de archivos en curso para este servidor.");
+  if (SERVER_LOCKS.has(id)) throw new HttpError(409, "Ya hay otra operación en curso para este servidor.");
   SERVER_LOCKS.add(id);
   try {
     return await operation();
@@ -388,7 +400,28 @@ function containerLaunchArgs(container, persistedConfig = {}) {
     environment.set("MEMORY", persistedConfig.server.memory);
     if (!persistedConfig.serverJarFile) environment.delete("CUSTOM_SERVER");
   }
+  if (persistedConfig.launch) {
+    environment.set("MEMORY", persistedConfig.launch.maxMemory);
+    environment.set("INIT_MEMORY", persistedConfig.launch.initialMemory);
+    environment.set("MAX_MEMORY", persistedConfig.launch.maxMemory);
+    environment.set("JVM_XX_OPTS", persistedConfig.launch.jvmXxOptions || "");
+    environment.set("JVM_OPTS", persistedConfig.launch.jvmOptions || "");
+    environment.set("EXTRA_ARGS", persistedConfig.launch.extraArgs || "");
+    labels["com.minecraft-docker-manager.memory"] = persistedConfig.launch.maxMemory;
+  }
   if (persistedConfig.storagePath) labels["com.minecraft-docker-manager.storage"] = "directory";
+
+  const networkPorts = persistedConfig.network?.ports;
+  if (Array.isArray(networkPorts)) {
+    const currentServerPort = Number(environment.get("SERVER_PORT") || labels["com.minecraft-docker-manager.port"]);
+    const isTcp = (mapping) => mapping.protocol === "tcp" || mapping.protocol === "both";
+    const gamePortMapping = networkPorts.find((mapping) => isTcp(mapping) && mapping.containerPort === currentServerPort)
+      || networkPorts.find(isTcp);
+    if (gamePortMapping) {
+      environment.set("SERVER_PORT", String(gamePortMapping.containerPort));
+      labels["com.minecraft-docker-manager.port"] = String(gamePortMapping.hostPort);
+    }
+  }
 
   const args = ["run", "-d", "--name", container.Name.replace(/^\//, "")];
   for (const [key, value] of Object.entries(labels)) args.push("--label", `${key}=${value}`);
@@ -406,30 +439,46 @@ function containerLaunchArgs(container, persistedConfig = {}) {
     args.push("--volume", bind);
   }
   if (persistedConfig.storagePath) args.push("--mount", `type=bind,source=${persistedConfig.storagePath},target=/data`);
-  for (const [containerPort, bindings] of Object.entries(hostConfig.PortBindings || {})) {
-    for (const binding of bindings || []) {
-      const hostAddress = binding.HostIp && binding.HostIp !== "0.0.0.0" ? `${binding.HostIp}:` : "";
-      args.push("--publish", `${hostAddress}${binding.HostPort}:${containerPort}`);
+  const portBindings = hostConfig.PortBindings || {};
+  if (Array.isArray(persistedConfig.network?.ports)) {
+    for (const mapping of persistedConfig.network.ports) {
+      const protocols = mapping.protocol === "both" ? ["tcp", "udp"] : [mapping.protocol];
+      const hostAddress = mapping.hostIp
+        ? `${mapping.hostIp.includes(":") ? `[${mapping.hostIp}]` : mapping.hostIp}:`
+        : "";
+      for (const protocol of protocols) {
+        args.push("--publish", `${hostAddress}${mapping.hostPort}:${mapping.containerPort}/${protocol}`);
+      }
+    }
+  } else {
+    for (const [containerPort, bindings] of Object.entries(portBindings)) {
+      for (const binding of bindings || []) {
+        const hostAddress = binding.HostIp && binding.HostIp !== "0.0.0.0"
+          ? `${binding.HostIp.includes(":") ? `[${binding.HostIp}]` : binding.HostIp}:`
+          : "";
+        args.push("--publish", `${hostAddress}${binding.HostPort}:${containerPort}`);
+      }
     }
   }
   for (const containerPort of Object.keys(config.ExposedPorts || {})) {
-    if (!hostConfig.PortBindings?.[containerPort]?.length) args.push("--expose", containerPort);
+    if (!portBindings[containerPort]?.length) args.push("--expose", containerPort);
   }
   args.push(persistedConfig.image || config.Image || IMAGE);
   return args;
 }
 
-async function replaceManagedContainer(container, id, updatedConfig) {
+async function replaceManagedContainer(container, id, updatedConfig, options = {}) {
   const name = container.Name.replace(/^\//, "");
   const previousConfig = await loadServerConfig(id);
   const wasRunning = container.State.Running;
+  const startAfter = options.startAfter ?? wasRunning;
 
   await saveServerConfig(id, updatedConfig);
   try {
     if (wasRunning) await docker(["stop", name]);
     await docker(["rm", name]);
     await docker(containerLaunchArgs(container, updatedConfig));
-    if (!wasRunning) await docker(["stop", name]);
+    if (!startAfter) await docker(["stop", name]);
     else await waitForMinecraft(name);
   } catch (error) {
     try {
@@ -482,7 +531,7 @@ async function waitForMinecraft(containerName, timeoutMs = 120_000) {
   let lastError = "";
   while (Date.now() < deadline) {
     try {
-      await docker(["exec", containerName, "rcon-cli", "list"], { timeout: 8_000 });
+      await rconCli(containerName, ["list"], { timeout: 8_000 });
       return;
     } catch (error) {
       lastError = error.message;
@@ -502,16 +551,17 @@ async function updateServerVersion(id, input) {
   if (!/^(?:LATEST|[0-9]+(?:\.[0-9]+){1,2}(?:[-+][A-Za-z0-9.-]+)?)$/i.test(version)) {
     throw new HttpError(400, "Indica una versión válida de Minecraft o LATEST.");
   }
-  await docker(["pull", IMAGE], { timeout: 600_000 });
   const safety = await createBackup(id, container, "safety");
   const previous = await loadServerConfig(id);
+  const selectedImage = previous.image || container.Config.Image || IMAGE;
+  await docker(["pull", selectedImage], { timeout: 600_000 });
   const memoryLimit = container.HostConfig?.Memory
     ? `${Math.ceil(container.HostConfig.Memory / (1024 ** 3))}G`
     : `${Math.max(2, Number(container.Config.Labels?.["com.minecraft-docker-manager.memory"]?.replace(/G$/i, "") || 2) + 1)}G`;
   const cpuLimit = container.HostConfig?.NanoCpus ? container.HostConfig.NanoCpus / 1e9 : 2;
   const next = {
     ...previous,
-    image: IMAGE,
+    image: selectedImage,
     resources: { memoryLimit, cpuLimit },
     server: {
       name: container.Config.Labels?.["com.minecraft-docker-manager.name"] || "Minecraft",
@@ -550,6 +600,30 @@ async function updateServerVersion(id, input) {
   const persisted = await loadServerConfig(id);
   await saveServerConfig(id, { ...persisted, image: updated.Image });
   return { server: serverFromContainer(updated), backup: safety.id, updated: true };
+}
+
+function readPortMappings(container) {
+  const grouped = new Map();
+  for (const [containerPortKey, bindings] of Object.entries(container.HostConfig?.PortBindings || {})) {
+    const match = containerPortKey.match(/^(\d+)\/(tcp|udp)$/i);
+    if (!match) continue;
+    const containerPort = Number(match[1]);
+    const protocol = match[2].toLowerCase();
+    for (const binding of bindings || []) {
+      const hostPort = Number(binding?.HostPort);
+      if (!Number.isInteger(hostPort) || hostPort < 1 || hostPort > 65_535) continue;
+      const hostIp = binding.HostIp || "";
+      const key = JSON.stringify([hostPort, containerPort, hostIp]);
+      if (!grouped.has(key)) grouped.set(key, { hostPort, containerPort, hostIp, protocols: new Set() });
+      grouped.get(key).protocols.add(protocol);
+    }
+  }
+  return [...grouped.values()].map(({ hostPort, containerPort, hostIp, protocols }) => ({
+    hostPort,
+    containerPort,
+    hostIp,
+    protocol: protocols.has("tcp") && protocols.has("udp") ? "both" : [...protocols][0]
+  })).sort((a, b) => a.hostPort - b.hostPort || a.containerPort - b.containerPort || a.protocol.localeCompare(b.protocol));
 }
 
 function serverFromContainer(container) {
@@ -596,6 +670,7 @@ async function listServers() {
 
 async function createServer(input) {
   const config = validateCreateInput(input);
+  const protocol = config.protocol || "tcp";
   const id = crypto.randomUUID();
   const volume = `${VOLUME_PREFIX}${id}`;
   const labels = [
@@ -617,7 +692,9 @@ async function createServer(input) {
       "--restart", "unless-stopped",
       "--memory", `${Number(config.memoryLimit.slice(0, -1))}g`,
       "--cpus", String(config.cpuLimit),
-      "-p", `${config.port}:${config.port}`,
+      ...(protocol === "both"
+        ? ["-p", `${config.port}:${config.port}/tcp`, "-p", `${config.port}:${config.port}/udp`]
+        : ["-p", `${config.port}:${config.port}/${protocol}`]),
       "-e", "EULA=TRUE",
       "-e", `TYPE=${config.type}`,
       "-e", `VERSION=${config.version}`,
@@ -632,10 +709,13 @@ async function createServer(input) {
       volume
     ]);
     args.push("-v", `${volume}:/data`);
-    args.push(IMAGE);
+    args.push(config.image);
     await docker(args, { timeout: 600_000 });
     await saveServerConfig(id, {
       properties: {},
+      network: {
+        ports: [{ hostPort: Number(config.port), containerPort: Number(config.port), protocol, hostIp: "" }]
+      },
       resources: { memoryLimit: config.memoryLimit, cpuLimit: config.cpuLimit }
     });
   } catch (error) {
@@ -696,14 +776,16 @@ async function deleteServer(id) {
   await fsp.rm(configFilePath(id), { force: true });
 }
 
-async function readJson(req) {
-  let body = "";
+async function readJson(req, maxBytes = 16_384) {
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    body += chunk;
-    if (Buffer.byteLength(body) > 16_384) throw new HttpError(413, "La solicitud es demasiado grande.");
+    size += chunk.length;
+    if (size > maxBytes) throw new HttpError(413, "La solicitud es demasiado grande.");
+    chunks.push(chunk);
   }
   try {
-    return JSON.parse(body);
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     throw new HttpError(400, "El cuerpo de la solicitud debe ser JSON válido.");
   }
@@ -795,6 +877,29 @@ async function saveRawUpload(req, filePath, maxSize = 512 * 1024 * 1024) {
   return size;
 }
 
+function validateImportedBackupArchive(entries, details) {
+  if (!entries.length || entries.length > MAX_BACKUP_ARCHIVE_ENTRIES || !details.length) {
+    throw new HttpError(413, "La copia debe contener entre 1 y 100000 archivos o carpetas.");
+  }
+
+  let expandedSize = 0;
+  for (const entry of details) {
+    const fields = entry.trimStart().split(/\s+/, 4);
+    if (!["-", "d"].includes(entry[0]) || !/^\d+$/.test(fields[2] || "")) {
+      throw new HttpError(400, "La copia contiene enlaces o tipos de archivo especiales no permitidos.");
+    }
+    if (/[sStT]/.test(entry.slice(0, 10))) {
+      throw new HttpError(400, "La copia contiene permisos especiales no permitidos.");
+    }
+
+    const size = Number(fields[2]);
+    if (!Number.isSafeInteger(size) || size < 0 || expandedSize > MAX_BACKUP_EXPANDED_SIZE - size) {
+      throw new HttpError(413, "El contenido descomprimido de la copia supera el límite de 64 GB.");
+    }
+    expandedSize += size;
+  }
+}
+
 function streamDockerFile(res, containerName, image, filePath, downloadName) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.DOCKER_BIN || "docker", [
@@ -852,7 +957,7 @@ async function getContainerMetrics(container) {
     const output = await docker(["stats", "--no-stream", "--format", "{{json .}}", name]);
     try { metrics = JSON.parse(output); } catch { throw new HttpError(502, "Docker devolvió métricas con un formato no válido."); }
     try {
-      const playerOutput = await docker(["exec", name, "rcon-cli", "list"]);
+      const playerOutput = await rconCli(name, ["list"]);
       const match = playerOutput.match(/(\d+)\s+of\s+(?:a max of\s+)?(\d+)\s+players online/i);
       if (match) onlinePlayers = { online: Number(match[1]), maximum: Number(match[2]) };
     } catch {}
@@ -863,13 +968,37 @@ async function getContainerMetrics(container) {
     const fields = output.stdout.trim().split(/\r?\n/).at(-1).trim().split(/\s+/);
     disk = { totalBytes: Number(fields[1]) * 1024, usedBytes: Number(fields[2]) * 1024, availableBytes: Number(fields[3]) * 1024 };
   } catch {}
+  const parseDockerBytes = (value) => {
+    if (typeof value !== "string") return null;
+    const match = value.trim().match(/^([\d.]+)\s*(B|kB|KB|KiB|MB|MiB|GB|GiB|TB|TiB)?$/i);
+    if (!match) return null;
+    const amount = Number(match[1]);
+    const unit = (match[2] || "B").toLowerCase();
+    const powers = { b: 0, kb: 1, kib: 1, mb: 2, mib: 2, gb: 3, gib: 3, tb: 4, tib: 4 };
+    return Number.isFinite(amount) ? Math.round(amount * 1024 ** (powers[unit] || 0)) : null;
+  };
+  const memoryParts = metrics?.MemUsage?.split("/").map((part) => part.trim()) || [];
+  const cpuPercentValue = metrics ? Number.parseFloat(metrics.CPUPerc) : null;
+  const memoryPercentValue = metrics ? Number.parseFloat(metrics.MemPerc) : null;
+  let memoryAvailable = os.freemem();
+  if (process.platform === "linux") {
+    try {
+      const meminfo = await fsp.readFile("/proc/meminfo", "utf8");
+      const match = meminfo.match(/^MemAvailable:\s+(\d+)\s+kB$/m);
+      if (match) memoryAvailable = Number(match[1]) * 1024;
+    } catch {}
+  }
   return {
     running: container.State.Running,
     players: onlinePlayers,
     docker: metrics ? {
       cpuPercent: metrics.CPUPerc,
+      cpuPercentValue: Number.isFinite(cpuPercentValue) ? cpuPercentValue : null,
       memoryUsage: metrics.MemUsage,
       memoryPercent: metrics.MemPerc,
+      memoryUsageBytes: parseDockerBytes(memoryParts[0]),
+      memoryLimitBytes: parseDockerBytes(memoryParts[1]),
+      memoryPercentValue: Number.isFinite(memoryPercentValue) ? memoryPercentValue : null,
       networkIO: metrics.NetIO,
       blockIO: metrics.BlockIO,
       pids: metrics.PIDs
@@ -878,7 +1007,7 @@ async function getContainerMetrics(container) {
       memoryBytes: Number(container.HostConfig?.Memory || 0) || null,
       cpuCount: container.HostConfig?.NanoCpus ? container.HostConfig.NanoCpus / 1e9 : null
     },
-    host: { cpuCount: os.cpus().length, loadAverage: os.loadavg(), memoryTotal: os.totalmem(), memoryFree: os.freemem(), disk }
+    host: { cpuCount: os.cpus().length, loadAverage: os.loadavg(), memoryTotal: os.totalmem(), memoryFree: os.freemem(), memoryAvailable, disk }
   };
 }
 
@@ -1091,11 +1220,11 @@ async function pruneAutomaticBackups(id, requestedKeep = null) {
 }
 
 async function saveWorld(containerName) {
-  await docker(["exec", containerName, "rcon-cli", "save-off"]);
+  await rconCli(containerName, ["save-off"]);
   try {
-    await docker(["exec", containerName, "rcon-cli", "save-all", "flush"]);
+    await rconCli(containerName, ["save-all", "flush"]);
   } finally {
-    await docker(["exec", containerName, "rcon-cli", "save-on"]);
+    await rconCli(containerName, ["save-on"]);
   }
 }
 
@@ -1109,13 +1238,13 @@ async function createBackup(id, container, kind = "manual") {
     let saveDisabled = false;
     try {
       if (container.State.Running) {
-        await docker(["exec", name, "rcon-cli", "save-off"]);
+        await rconCli(name, ["save-off"]);
         saveDisabled = true;
-        await docker(["exec", name, "rcon-cli", "save-all", "flush"]);
+        await rconCli(name, ["save-all", "flush"]);
       }
       await runDockerStream(["cp", `${name}:/data`, "-"], "out", filePath);
     } finally {
-      if (saveDisabled) await docker(["exec", name, "rcon-cli", "save-on"]);
+      if (saveDisabled) await rconCli(name, ["save-on"]);
     }
   } catch (error) {
     await fsp.rm(filePath, { force: true });
@@ -1309,9 +1438,9 @@ function parseCommandList(output) {
 
 async function getPlayerLists(containerName) {
   const [online, whitelist, banned] = await Promise.all([
-    docker(["exec", containerName, "rcon-cli", "list"]),
-    docker(["exec", containerName, "rcon-cli", "whitelist", "list"]),
-    docker(["exec", containerName, "rcon-cli", "banlist", "players"])
+    rconCli(containerName, ["list"]),
+    rconCli(containerName, ["whitelist", "list"]),
+    rconCli(containerName, ["banlist", "players"])
   ]);
   let operators = "[]";
   try {
@@ -1576,6 +1705,56 @@ async function handleServerFeature(req, res, id, feature, suffix = "", sessionTo
   const container = await inspectManagedServer(id);
   const name = container.Name.replace(/^\//, "");
 
+  if (feature === "launch" && req.method === "GET") {
+    const config = await loadServerConfig(id);
+    const environment = new Map((container.Config.Env || []).map((entry) => {
+      const separator = entry.indexOf("=");
+      return [entry.slice(0, separator), entry.slice(separator + 1)];
+    }));
+    const saved = config.launch || {};
+    const defaultHeap = container.Config.Labels?.["com.minecraft-docker-manager.memory"] || environment.get("MEMORY") || "2G";
+    return sendJson(res, 200, {
+      launch: {
+        profile: saved.profile || "custom",
+        initialMemory: saved.initialMemory || environment.get("INIT_MEMORY") || defaultHeap,
+        maxMemory: saved.maxMemory || environment.get("MAX_MEMORY") || defaultHeap,
+        jvmXxOptions: saved.jvmXxOptions ?? environment.get("JVM_XX_OPTS") ?? "",
+        jvmOptions: saved.jvmOptions ?? environment.get("JVM_OPTS") ?? "",
+        extraArgs: saved.extraArgs ?? environment.get("EXTRA_ARGS") ?? "",
+        jar: path.basename(config.serverJarFile || environment.get("CUSTOM_SERVER") || "JAR_ELEGIDO_POR_ITZG")
+      }
+    });
+  }
+  if (feature === "launch" && req.method === "PUT") {
+    const body = requireObject(await readJson(req), "Indica una configuración de arranque válida.");
+    const launch = validateLaunchSettings(body.launch);
+    const previous = await loadServerConfig(id);
+    const memoryLimitBytes = previous.resources?.memoryLimit
+      ? Number(previous.resources.memoryLimit.slice(0, -1)) * 1024 ** 3
+      : container.HostConfig.Memory;
+    const maxHeapBytes = Number(launch.maxMemory.slice(0, -1)) * 1024 ** 3;
+    if (memoryLimitBytes && maxHeapBytes + 1024 ** 3 > memoryLimitBytes) {
+      throw new HttpError(400, "El heap máximo debe dejar al menos 1 GB libre dentro del límite Docker.");
+    }
+    const next = {
+      ...previous,
+      launch,
+      ...(previous.server ? { server: { ...previous.server, memory: launch.maxMemory } } : {})
+    };
+    await withServerLock(id, () => replaceManagedContainer(container, id, next));
+    const environment = new Map((container.Config.Env || []).map((entry) => {
+      const separator = entry.indexOf("=");
+      return [entry.slice(0, separator), entry.slice(separator + 1)];
+    }));
+    return sendJson(res, 200, {
+      server: serverFromContainer(await inspectManagedServer(id)),
+      launch: {
+        ...launch,
+        jar: path.basename(previous.serverJarFile || environment.get("CUSTOM_SERVER") || "JAR_ELEGIDO_POR_ITZG")
+      }
+    });
+  }
+
   if (feature === "addons") {
     const type = container.Config.Labels?.["com.minecraft-docker-manager.type"];
     const directory = addonDirectoryForType(type);
@@ -1583,6 +1762,7 @@ async function handleServerFeature(req, res, id, feature, suffix = "", sessionTo
     const dataDirectory = `/data/${directory}`;
     const gameVersion = container.Config.Labels?.["com.minecraft-docker-manager.version"];
     if (suffix === "search" && req.method !== "GET") throw new HttpError(405, "La búsqueda de Modrinth solo admite GET.");
+    if (suffix === "versions" && req.method !== "GET") throw new HttpError(405, "La consulta de versiones solo admite GET.");
     if (suffix === "install" && req.method !== "POST") throw new HttpError(405, "La instalación desde Modrinth solo admite POST.");
     if (suffix === "updates" && req.method !== "GET") throw new HttpError(405, "La verificación de versiones solo admite GET.");
     if (suffix === "update" && req.method !== "POST") throw new HttpError(405, "La actualización de un mod solo admite POST.");
@@ -1667,63 +1847,115 @@ async function handleServerFeature(req, res, id, feature, suffix = "", sessionTo
       });
       return sendJson(res, 200, { ...result, minecraftVersion: resolvedVersion });
     }
+    if (req.method === "GET" && suffix === "versions") {
+      const params = new URL(req.url, `http://${req.headers.host || "localhost"}`).searchParams;
+      const projectId = params.get("projectId") || "";
+      const resolvedVersion = await resolveMinecraftVersion(gameVersion);
+      const versions = await findCompatibleInstallChoices(projectId, type, resolvedVersion);
+      return sendJson(res, 200, { versions, choiceRequired: versions.length > 1, minecraftVersion: resolvedVersion });
+    }
     if (req.method === "POST" && suffix === "install") {
       const body = requireObject(await readJson(req), "Indica un proyecto de Modrinth válido.");
       const { projectId } = body;
       if (body.installDependencies !== undefined && typeof body.installDependencies !== "boolean") {
         throw new HttpError(400, "La opción de dependencias debe ser true o false.");
       }
+      const versionId = body.versionId === undefined ? "" : body.versionId;
+      if (versionId !== "" && (typeof versionId !== "string" || !/^[A-Za-z0-9]{8}$/.test(versionId))) {
+        throw new HttpError(400, "La versión elegida de Modrinth no es válida.");
+      }
       const installDependencies = body.installDependencies === true;
       const resolvedVersion = await resolveMinecraftVersion(gameVersion);
-      const plan = await findCompatibleInstallPlan(projectId, type, resolvedVersion, installDependencies);
+      const plan = await findCompatibleInstallPlan(projectId, type, resolvedVersion, installDependencies, versionId);
       const plannedFiles = plan.projects.map((item) => item.file.filename);
       if (new Set(plannedFiles).size !== plannedFiles.length) {
         throw new HttpError(409, "Dos proyectos del conjunto usan el mismo nombre de archivo JAR; instálalos manualmente para evitar sobrescribir uno.");
       }
-      const totalSize = plan.projects.reduce((total, item) => total + item.file.size, 0);
+      const installedBefore = await withServerLock(id, () => scanAddonFiles(name, image, dataDirectory));
+      let checkedInstalled;
+      let updateCheckFailed = false;
+      try {
+        checkedInstalled = await checkAddonUpdates(installedBefore, type, resolvedVersion);
+      } catch {
+        checkedInstalled = installedBefore.map((addon) => ({ ...addon, status: "unidentified" }));
+        updateCheckFailed = true;
+      }
+      const installedByProject = new Map();
+      for (const addon of checkedInstalled) {
+        if (typeof addon.projectId !== "string") continue;
+        const matches = installedByProject.get(addon.projectId) || [];
+        matches.push(addon);
+        installedByProject.set(addon.projectId, matches);
+      }
+      const toInstall = [];
+      const alreadyInstalledAddons = [];
+      for (const item of plan.projects) {
+        const matches = installedByProject.get(item.projectId) || [];
+        const exactMatch = installedBefore.find((addon) =>
+          addon.sha512 && addon.sha512.toLowerCase() === item.file.hashes.sha512.toLowerCase()
+        );
+        const updateCandidate = matches.find((addon) => addon.status === "update-available");
+        const existing = updateCandidate || matches.find((addon) => addon.status === "current") || matches[0] || exactMatch;
+        if (!existing) {
+          toInstall.push(item);
+          continue;
+        }
+        alreadyInstalledAddons.push({
+          name: existing.name,
+          projectId: item.projectId,
+          projectTitle: item.projectTitle,
+          version: existing.currentVersion || item.version,
+          latestVersion: updateCandidate?.latestVersion || "",
+          updateAvailable: Boolean(updateCandidate),
+          dependency: !item.root
+        });
+      }
+      const totalSize = toInstall.reduce((total, item) => total + item.file.size, 0);
       if (totalSize > 512 * 1024 * 1024) throw new HttpError(413, "El conjunto de mods supera el límite de 512 MB por instalación.");
       const tempDirectory = await fsp.mkdtemp(path.join(os.tmpdir(), "minecraft-modrinth-"));
       try {
         const downloaded = [];
-        for (const item of plan.projects) {
+        for (const item of toInstall) {
           const filePath = path.join(tempDirectory, validateAddonFileName(item.file.filename));
           const addon = await downloadModrinthJar(item.file, filePath);
           downloaded.push({ ...item, addon, filePath });
         }
-        await withServerLock(id, async () => {
-          await docker(["run", "--rm", "--volumes-from", name, "--entrypoint", "mkdir", image, "-p", dataDirectory]);
-          const existingOutput = await docker([
-            "run", "--rm", "--volumes-from", name, "--entrypoint", "find", image,
-            dataDirectory, "-maxdepth", "1", "-type", "f", "-name", "*.jar", "-printf", "%f\\n"
-          ]);
-          const existingNames = new Set(existingOutput.split(/\r?\n/).filter(Boolean));
-          const collisions = downloaded.filter((item) => existingNames.has(item.addon.name)).map((item) => item.addon.name);
-          if (collisions.length) {
-            throw new HttpError(409, `Ya existen estos archivos: ${collisions.join(", ")}. Elimínalos antes de instalar el conjunto.`);
-          }
-          const staged = downloaded.map((item) => ({
-            ...item,
-            stagePath: `${dataDirectory}/.modrinth-stage-${crypto.randomUUID()}.jar`,
-            destination: `${dataDirectory}/${item.addon.name}`
-          }));
-          try {
-            for (const item of staged) await docker(["cp", item.filePath, `${name}:${item.stagePath}`]);
-            for (const item of staged) {
-              await docker(["run", "--rm", "--volumes-from", name, "--entrypoint", "mv", image, item.stagePath, item.destination]);
+        if (downloaded.length) {
+          await withServerLock(id, async () => {
+            await docker(["run", "--rm", "--volumes-from", name, "--entrypoint", "mkdir", image, "-p", dataDirectory]);
+            const existingOutput = await docker([
+              "run", "--rm", "--volumes-from", name, "--entrypoint", "find", image,
+              dataDirectory, "-maxdepth", "1", "-type", "f", "-name", "*.jar", "-printf", "%f\\n"
+            ]);
+            const existingNames = new Set(existingOutput.split(/\r?\n/).filter(Boolean));
+            const collisions = downloaded.filter((item) => existingNames.has(item.addon.name)).map((item) => item.addon.name);
+            if (collisions.length) {
+              throw new HttpError(409, `Ya existen estos archivos: ${collisions.join(", ")}. Elimina el archivo o actualiza la lista antes de instalar.`);
             }
-          } catch (error) {
-            for (const item of staged) {
-              const filePath = item.destination;
-              try { await docker(["run", "--rm", "--volumes-from", name, "--entrypoint", "rm", image, "-f", "--", filePath]); }
-              catch { /* Preserve the original installation error. */ }
+            const staged = downloaded.map((item) => ({
+              ...item,
+              stagePath: `${dataDirectory}/.modrinth-stage-${crypto.randomUUID()}.jar`,
+              destination: `${dataDirectory}/${item.addon.name}`
+            }));
+            try {
+              for (const item of staged) await docker(["cp", item.filePath, `${name}:${item.stagePath}`]);
+              for (const item of staged) {
+                await docker(["run", "--rm", "--volumes-from", name, "--entrypoint", "mv", image, item.stagePath, item.destination]);
+              }
+            } catch (error) {
+              for (const item of staged) {
+                const filePath = item.destination;
+                try { await docker(["run", "--rm", "--volumes-from", name, "--entrypoint", "rm", image, "-f", "--", filePath]); }
+                catch { /* Preserve the original installation error. */ }
+              }
+              for (const item of staged) {
+                try { await docker(["run", "--rm", "--volumes-from", name, "--entrypoint", "rm", image, "-f", "--", item.stagePath]); }
+                catch { /* Preserve the original installation error. */ }
+              }
+              throw error;
             }
-            for (const item of staged) {
-              try { await docker(["run", "--rm", "--volumes-from", name, "--entrypoint", "rm", image, "-f", "--", item.stagePath]); }
-              catch { /* Preserve the original installation error. */ }
-            }
-            throw error;
-          }
-        });
+          });
+        }
         const installedAddons = downloaded.map((item) => ({
           name: item.addon.name,
           size: item.addon.size,
@@ -1732,13 +1964,17 @@ async function handleServerFeature(req, res, id, feature, suffix = "", sessionTo
           version: item.version,
           dependency: !item.root
         }));
-        const rootAddon = installedAddons.find((item) => !item.dependency);
-        return sendJson(res, 201, {
+        const rootAddon = installedAddons.find((item) => !item.dependency)
+          || alreadyInstalledAddons.find((item) => !item.dependency)
+          || null;
+        return sendJson(res, downloaded.length ? 201 : 200, {
           addon: rootAddon,
           installedAddons,
+          alreadyInstalledAddons,
           externalDependencies: plan.externalDependencies,
           minecraftVersion: resolvedVersion,
-          restartRequired: true
+          restartRequired: downloaded.length > 0,
+          updateCheckFailed
         });
       } finally {
         await fsp.rm(tempDirectory, { recursive: true, force: true });
@@ -1831,7 +2067,7 @@ async function handleServerFeature(req, res, id, feature, suffix = "", sessionTo
         "run", "--rm", "--volumes-from", name, "--entrypoint", "stat", image,
         "-c", "%s", fullPath
       ]));
-      if (!Number.isSafeInteger(size) || size > 256 * 1024) throw new HttpError(413, "Este archivo supera el límite de edición de 256 KB.");
+      if (!Number.isSafeInteger(size) || size > MAX_MOD_CONFIG_SIZE) throw new HttpError(413, "Este archivo supera el límite de edición de 256 KB.");
       const encoded = await docker([
         "run", "--rm", "--volumes-from", name, "--entrypoint", "base64", image,
         "-w", "0", fullPath
@@ -1840,9 +2076,9 @@ async function handleServerFeature(req, res, id, feature, suffix = "", sessionTo
       return sendJson(res, 200, { path: filePath, content });
     }
     if (req.method === "PUT" && !suffix) {
-      const body = requireObject(await readJson(req), "Indica una configuración válida.");
+      const body = requireObject(await readJson(req, MAX_MOD_CONFIG_REQUEST_SIZE), "Indica una configuración válida.");
       const filePath = readPath(body.path);
-      if (typeof body.content !== "string" || Buffer.byteLength(body.content, "utf8") > 256 * 1024 || /\u0000/.test(body.content)) {
+      if (typeof body.content !== "string" || Buffer.byteLength(body.content, "utf8") > MAX_MOD_CONFIG_SIZE || /\u0000/.test(body.content)) {
         throw new HttpError(400, "El contenido debe ser texto de hasta 256 KB y no incluir bytes nulos.");
       }
       const tempDirectory = await fsp.mkdtemp(path.join(os.tmpdir(), "minecraft-mod-config-"));
@@ -1871,7 +2107,7 @@ async function handleServerFeature(req, res, id, feature, suffix = "", sessionTo
   if (feature === "console" && req.method === "POST") {
     if (!container.State.Running) throw new HttpError(409, "Inicia el servidor para usar la consola.");
     const { command } = requireObject(await readJson(req), "Indica un comando válido.");
-    const output = await docker(["exec", name, "rcon-cli", validateConsoleCommand(command)]);
+    const output = await rconCli(name, [validateConsoleCommand(command)]);
     return sendJson(res, 200, { output });
   }
   if (feature === "players" && req.method === "GET") {
@@ -1891,7 +2127,7 @@ async function handleServerFeature(req, res, id, feature, suffix = "", sessionTo
       pardon: ["pardon", validName]
     };
     if (!Object.hasOwn(commands, action)) throw new HttpError(400, "La acción de jugador no es válida.");
-    const output = await docker(["exec", name, "rcon-cli", ...commands[action]]);
+    const output = await rconCli(name, commands[action]);
     return sendJson(res, 200, { output, players: await getPlayerLists(name) });
   }
   if (feature === "properties" && req.method === "GET") {
@@ -2007,17 +2243,17 @@ async function handleServerFeature(req, res, id, feature, suffix = "", sessionTo
       try {
         const [listResult, detailResult] = await Promise.all([
           execFileAsync("tar", ["-tzf", temporaryPath], { timeout: 300_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true }),
-          execFileAsync("tar", ["-tvzf", temporaryPath], { timeout: 300_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true })
+          execFileAsync("tar", ["--numeric-owner", "-tvzf", temporaryPath], { timeout: 300_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true })
         ]);
         archiveEntries = listResult.stdout.split(/\r?\n/).filter(Boolean);
         archiveDetails = detailResult.stdout.split(/\r?\n/).filter(Boolean);
       } catch (error) {
         throw new HttpError(400, `No se pudo validar la copia tar.gz: ${(error.stderr || error.message).trim()}`);
       }
-      if (!archiveEntries.length || archiveEntries.some((entry) => entry.startsWith("/") || entry.includes("\\") || /[\u0000-\u001f\u007f]/.test(entry) || entry.split("/").includes("..")) ||
-          archiveDetails.some((entry) => entry.startsWith("l") || entry.startsWith("h"))) {
+      if (archiveEntries.some((entry) => entry.startsWith("/") || entry.includes("\\") || /[\u0000-\u001f\u007f]/.test(entry) || entry.split("/").includes(".."))) {
         throw new HttpError(400, "La copia contiene rutas vacías o que salen de la carpeta del servidor.");
       }
+      validateImportedBackupArchive(archiveEntries, archiveDetails);
       await withServerLock(id, async () => {
         const backupDirectory = path.join(BACKUP_DIR, id);
         await fsp.mkdir(backupDirectory, { recursive: true, mode: 0o700 });
@@ -2245,10 +2481,36 @@ async function handleApi(req, res, url) {
     requireServerAccess(user, scopedId);
     const adminOnly = req.method === "DELETE" ||
       /\/update$/.test(url.pathname) ||
+      (/\/ports$/.test(url.pathname) && req.method === "PUT") ||
       (url.pathname.includes("/backups/") && ["DELETE", "POST", "PUT"].includes(req.method)) ||
       (url.pathname.endsWith("/files") && req.method === "DELETE");
     if (adminOnly) requireServerAdmin(user);
     else if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) requireServerOperator(user);
+  }
+
+  const portsMatch = url.pathname.match(/^\/api\/servers\/([0-9a-f-]{36})\/ports$/);
+  if (portsMatch) {
+    const [, id] = portsMatch;
+    if (!isServerId(id)) throw new HttpError(400, "Identificador de servidor no válido.");
+    if (req.method === "GET") {
+      const container = await inspectManagedServer(id);
+      return sendJson(res, 200, { ports: readPortMappings(container) });
+    }
+    if (req.method === "PUT") {
+      const body = requireObject(await readJson(req), "Indica los puertos que quieres publicar.");
+      const ports = validatePortMappings(body.ports);
+      const result = await withServerLock(id, async () => {
+        const container = await inspectManagedServer(id);
+        const previous = await loadServerConfig(id);
+        await replaceManagedContainer(container, id, {
+          ...previous,
+          network: { ...(previous.network || {}), ports }
+        }, { startAfter: true });
+        const updated = await inspectManagedServer(id);
+        return { server: serverFromContainer(updated), ports: readPortMappings(updated) };
+      });
+      return sendJson(res, 200, result);
+    }
   }
 
   const updateMatch = url.pathname.match(/^\/api\/servers\/([0-9a-f-]{36})\/update$/);
@@ -2268,7 +2530,7 @@ async function handleApi(req, res, url) {
     return handleFabricInstaller(req, res, id, action);
   }
 
-  const featureMatch = url.pathname.match(/^\/api\/servers\/([0-9a-f-]{36})\/(logs|console|players|properties|resources|files|backups|addons|mod-configs)(?:\/(restore|delete|download|retention|import|search|install|updates|update))?$/);
+  const featureMatch = url.pathname.match(/^\/api\/servers\/([0-9a-f-]{36})\/(logs|console|players|properties|resources|launch|files|backups|addons|mod-configs)(?:\/(restore|delete|download|retention|import|search|versions|install|updates|update))?$/);
   if (featureMatch) {
     const [, id, feature, suffix = ""] = featureMatch;
     return handleServerFeature(req, res, id, feature, suffix, token);
@@ -2336,13 +2598,18 @@ function serveStatic(req, res, url) {
   res.writeHead(200, {
     "Content-Type": contentTypes[path.extname(filePath)] || "application/octet-stream",
     "Cache-Control": "no-cache",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: https://cdn.modrinth.com; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+    "X-Content-Type-Options": "nosniff"
   });
   res.end(req.method === "HEAD" ? undefined : contents);
 }
 
 const server = http.createServer(async (req, res) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://cdn.modrinth.com; connect-src 'self'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+  if (isSecureRequest(req)) res.setHeader("Strict-Transport-Security", "max-age=31536000");
   try {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     if (url.pathname.startsWith("/api/")) await handleApi(req, res, url);
@@ -2360,6 +2627,10 @@ const server = http.createServer(async (req, res) => {
 });
 
 async function startPanel() {
+  const nodeMajor = Number(process.versions.node.split(".")[0]);
+  if (!SUPPORTED_NODE_MAJORS.has(nodeMajor)) {
+    throw new Error(`Node.js ${process.versions.node} no recibe soporte de seguridad. Usa Node.js 22, 24 o 26 LTS.`);
+  }
   authenticator = await loadAuthenticator();
   server.listen(PORT, HOST, () => {
     console.log(`Panel Minecraft disponible en http://${HOST}:${PORT}`);

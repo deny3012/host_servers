@@ -1,7 +1,28 @@
 "use strict";
 
+const net = require("node:net");
+
 const SERVER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SERVER_TYPES = new Set(["VANILLA", "PAPER", "FABRIC", "FORGE"]);
+const SERVER_IMAGES = new Set([
+  "itzg/minecraft-server:latest",
+  "itzg/minecraft-server:java8",
+  "itzg/minecraft-server:java8-alpine",
+  "itzg/minecraft-server:java8-graalvm-ce",
+  "itzg/minecraft-server:java11",
+  "itzg/minecraft-server:java11-alpine",
+  "itzg/minecraft-server:java17",
+  "itzg/minecraft-server:java17-alpine",
+  "itzg/minecraft-server:java17-graalvm",
+  "itzg/minecraft-server:java21",
+  "itzg/minecraft-server:java21-alpine",
+  "itzg/minecraft-server:java21-graalvm",
+  "itzg/minecraft-server:java24",
+  "itzg/minecraft-server:java24-graalvm",
+  "itzg/minecraft-server:java25",
+  "itzg/minecraft-server:java25-alpine",
+  "itzg/minecraft-server:java25-graalvm"
+]);
 const SERVER_PROPERTIES = {
   difficulty: { env: "DIFFICULTY", values: new Set(["peaceful", "easy", "normal", "hard"]) },
   "gamemode": { env: "MODE", values: new Set(["survival", "creative", "adventure", "spectator"]) },
@@ -41,6 +62,12 @@ function validateCreateInput(input) {
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
     throw Object.assign(new Error("El puerto debe ser un número entre 1 y 65535."), { status: 400 });
   }
+  const protocol = input.protocol === undefined
+    ? "tcp"
+    : typeof input.protocol === "string" ? input.protocol.toLowerCase() : "";
+  if (!["tcp", "udp", "both"].includes(protocol)) {
+    throw Object.assign(new Error("El protocolo debe ser TCP, UDP o ambos."), { status: 400 });
+  }
 
   const memory = typeof input.memory === "string" ? input.memory.toUpperCase() : "";
   const memoryMatch = memory.match(/^([1-9]|[12][0-9]|3[0-2])G$/);
@@ -62,7 +89,68 @@ function validateCreateInput(input) {
     throw Object.assign(new Error("Debes aceptar el EULA de Minecraft para crear el servidor."), { status: 400 });
   }
 
-  return { name, type, version, port: String(port), memory, memoryLimit, cpuLimit };
+  const image = typeof input.image === "string" && input.image.trim()
+    ? input.image.trim()
+    : "itzg/minecraft-server:latest";
+  if (!SERVER_IMAGES.has(image)) {
+    throw Object.assign(new Error("La imagen Java de Docker seleccionada no está disponible."), { status: 400 });
+  }
+
+  return {
+    name,
+    type,
+    version,
+    port: String(port),
+    ...(input.protocol === undefined ? {} : { protocol }),
+    memory,
+    memoryLimit,
+    cpuLimit,
+    image
+  };
+}
+
+function validatePortMappings(input) {
+  if (!Array.isArray(input) || input.length > 64) {
+    throw Object.assign(new Error("Indica una lista válida de hasta 64 puertos."), { status: 400 });
+  }
+
+  const mappings = input.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw Object.assign(new Error("Cada publicación debe incluir los puertos y el protocolo."), { status: 400 });
+    }
+    const hostPort = Number(entry.hostPort);
+    const containerPort = Number(entry.containerPort);
+    if (!Number.isInteger(hostPort) || hostPort < 1 || hostPort > 65_535 ||
+        !Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65_535) {
+      throw Object.assign(new Error("Los puertos del host y del contenedor deben estar entre 1 y 65535."), { status: 400 });
+    }
+    const protocol = typeof entry.protocol === "string" ? entry.protocol.toLowerCase() : "";
+    if (!["tcp", "udp", "both"].includes(protocol)) {
+      throw Object.assign(new Error("El protocolo debe ser TCP, UDP o ambos."), { status: 400 });
+    }
+    const hostIp = entry.hostIp === undefined ? "" : entry.hostIp;
+    if (typeof hostIp !== "string" || (hostIp !== "" && net.isIP(hostIp) === 0)) {
+      throw Object.assign(new Error("La dirección de enlace del host no es válida."), { status: 400 });
+    }
+    return { hostPort, containerPort, protocol, hostIp };
+  });
+
+  const claimedBindings = [];
+  for (const mapping of mappings) {
+    const protocols = mapping.protocol === "both" ? ["tcp", "udp"] : [mapping.protocol];
+    for (const protocol of protocols) {
+      const wildcard = (hostIp) => hostIp === "" || hostIp === "0.0.0.0" || hostIp === "::";
+      const duplicate = claimedBindings.some((claimed) =>
+        claimed.hostPort === mapping.hostPort && claimed.protocol === protocol &&
+        (claimed.hostIp === mapping.hostIp || wildcard(claimed.hostIp) || wildcard(mapping.hostIp))
+      );
+      if (duplicate) {
+        throw Object.assign(new Error(`El puerto ${mapping.hostPort}/${protocol} del host aparece más de una vez.`), { status: 400 });
+      }
+      claimedBindings.push({ hostPort: mapping.hostPort, protocol, hostIp: mapping.hostIp });
+    }
+  }
+  return mappings;
 }
 
 function validateResources(input) {
@@ -78,6 +166,54 @@ function validateResources(input) {
     throw Object.assign(new Error("El límite de CPU debe estar entre 0,25 y 32 núcleos, en incrementos de 0,25."), { status: 400 });
   }
   return { memoryLimit, cpuLimit };
+}
+
+function validateLaunchSettings(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw Object.assign(new Error("Indica una configuración de arranque válida."), { status: 400 });
+  }
+
+  const initialMemory = typeof input.initialMemory === "string" ? input.initialMemory.toUpperCase() : "";
+  const maxMemory = typeof input.maxMemory === "string" ? input.maxMemory.toUpperCase() : "";
+  const heapPattern = /^(?:[1-9]|[12][0-9]|3[0-2])G$/;
+  if (!heapPattern.test(initialMemory) || !heapPattern.test(maxMemory)) {
+    throw Object.assign(new Error("La memoria Java debe estar entre 1G y 32G."), { status: 400 });
+  }
+  if (Number(initialMemory.slice(0, -1)) > Number(maxMemory.slice(0, -1))) {
+    throw Object.assign(new Error("La memoria inicial Java no puede superar la memoria máxima."), { status: 400 });
+  }
+  const profile = input.profile ?? "custom";
+  if (typeof profile !== "string" || !new Set(["custom", "economy", "recommended", "light-mods"]).has(profile)) {
+    throw Object.assign(new Error("La plantilla de arranque no es válida."), { status: 400 });
+  }
+
+  const normalizeArguments = (raw, field, tokenPattern, allowedToken) => {
+    if (typeof raw !== "string" || raw.length > 2048 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(raw)) {
+      throw Object.assign(new Error(`${field} debe ser texto y no superar 2048 caracteres.`), { status: 400 });
+    }
+    const value = raw.trim().replace(/\s+/g, " ");
+    if (!value) return "";
+    const tokens = value.split(" ");
+    if (tokens.length > 50 || tokens.some((token) => !tokenPattern.test(token) || !allowedToken(token))) {
+      throw Object.assign(new Error(`${field} contiene argumentos no válidos.`), { status: 400 });
+    }
+    return value;
+  };
+  const safeArgument = /^[-A-Za-z0-9_.:/=+,%@]+$/;
+  const jvmXxOptions = normalizeArguments(
+    input.jvmXxOptions ?? "", "Las opciones JVM -XX", /^-XX:[-A-Za-z0-9_.:/=+,%@]+$/,
+    () => true
+  );
+  const jvmOptions = normalizeArguments(
+    input.jvmOptions ?? "", "Las opciones JVM", safeArgument,
+    (token) => token.startsWith("-") && !/^-X(?:ms|mx)/i.test(token) && token !== "-jar"
+  );
+  const extraArgs = normalizeArguments(
+    input.extraArgs ?? "", "Los argumentos del servidor", safeArgument,
+    (token) => !token.startsWith("-") || token.length > 1
+  );
+
+  return { profile, initialMemory, maxMemory, jvmXxOptions, jvmOptions, extraArgs };
 }
 
 function isServerId(id) {
@@ -187,8 +323,10 @@ module.exports = {
   validateModConfigPath,
   validateConsoleCommand,
   validateCreateInput,
+  validatePortMappings,
   validatePlayerName,
   validateServerProperties,
   validateResources,
+  validateLaunchSettings,
   validateServerFilePath
 };

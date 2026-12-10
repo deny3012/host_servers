@@ -7,7 +7,11 @@ const modal = document.querySelector("#create-modal");
 const form = document.querySelector("#create-form");
 const submitButton = document.querySelector("#submit-create");
 const formError = document.querySelector("#form-error");
-const manageModal = document.querySelector("#manage-modal");
+const manageView = document.querySelector("#manage-view");
+const homePage = document.querySelector("#home-page");
+const breadcrumbCurrent = document.querySelector("#breadcrumb-current");
+const mainContent = document.querySelector(".main-content");
+mainContent.append(manageView);
 const managementError = document.querySelector("#management-error");
 const addonNotification = document.querySelector("#addon-notification");
 const consoleOutput = document.querySelector("#console-output");
@@ -37,19 +41,62 @@ const manageDependenciesButton = document.querySelector("#manage-dependencies");
 let servers = [];
 let currentUser = null;
 let managingServer = null;
+let homeScrollY = 0;
 let logConnection = null;
 let installerPoll = null;
 let resourcePoll = null;
+let resourceHistory = [];
+let resourceHistoryServerId = null;
 let fabricInstallerStarting = false;
 let serverPoll = null;
 let addonSearchTimer = null;
 let addonSearchRequestId = 0;
+let selectedAddonProjectIds = new Set();
+let installedAddonProjectIds = new Set();
+let installedAddonNamesByProject = new Map();
 let addonNotificationTimer = null;
 let addonNotificationHideTimer = null;
 let addonNotificationId = 0;
 let currentModConfig = null;
 let modConfigMode = "controls";
 let currentServerFilePath = "";
+let launchJarName = "JAR_ELEGIDO_POR_ITZG";
+const launchOptionCatalog = [
+  { id: "g1gc", title: "Recolector G1", description: "Activa el recolector G1, una opción común para servidores Minecraft.", category: "Rendimiento", kind: "toggle", env: "xx", token: "-XX:+UseG1GC" },
+  { id: "parallelRefProc", title: "Procesar referencias en paralelo", description: "Permite que G1 procese referencias con varios hilos.", category: "Rendimiento", kind: "toggle", env: "xx", token: "-XX:+ParallelRefProcEnabled" },
+  { id: "maxGcPause", title: "Objetivo de pausa del GC", description: "Tiempo objetivo máximo de pausa, en milisegundos.", category: "Rendimiento", kind: "number", env: "xx", prefix: "-XX:MaxGCPauseMillis=", value: "20", min: 1, max: 1000, unit: "ms" },
+  { id: "heapOccupancy", title: "Inicio de ciclo de memoria", description: "Porcentaje de uso del heap para iniciar un ciclo concurrente de G1.", category: "Memoria", kind: "number", env: "xx", prefix: "-XX:InitiatingHeapOccupancyPercent=", value: "35", min: 0, max: 100, unit: "%" },
+  { id: "stringDeduplication", title: "Deduplicar cadenas", description: "Reduce cadenas de texto duplicadas en memoria cuando se usa G1.", category: "Memoria", kind: "toggle", env: "xx", token: "-XX:+UseStringDeduplication" },
+  { id: "disableExplicitGc", title: "Desactivar llamadas explícitas al GC", description: "Ignora solicitudes de recolección explícitas hechas por el servidor o los mods.", category: "Memoria", kind: "toggle", env: "xx", token: "-XX:+DisableExplicitGC" },
+  { id: "preferIpv4", title: "Preferir IPv4", description: "Prioriza direcciones IPv4 para las conexiones de Java.", category: "Red", kind: "toggle", env: "jvm", token: "-Djava.net.preferIPv4Stack=true" }
+];
+const launchTemplates = {
+  economy: {
+    title: "Ahorro · Vanilla/Paper",
+    initialMemory: "1G",
+    maxMemory: "1G",
+    dockerMemory: "2G",
+    enabledOptions: ["g1gc"],
+    description: "Heap de 1 GB para una partida ligera y pocos jugadores. Requiere un límite Docker de al menos 2 GB."
+  },
+  recommended: {
+    title: "Recomendada · Vanilla/Paper",
+    initialMemory: "1G",
+    maxMemory: "2G",
+    dockerMemory: "3G",
+    enabledOptions: ["g1gc", "parallelRefProc"],
+    description: "Heap inicial de 1 GB y máximo de 2 GB para Vanilla/Paper. Requiere un límite Docker de 3 GB; según el inxi, úsala cuando el portátil tenga pocas aplicaciones abiertas."
+  },
+  "light-mods": {
+    title: "Mods ligeros · Fabric/Forge",
+    initialMemory: "2G",
+    maxMemory: "2G",
+    dockerMemory: "3G",
+    enabledOptions: ["g1gc", "parallelRefProc"],
+    description: "Heap fijo de 2 GB para pocos mods. Requiere un límite Docker de 3 GB y conviene usarla con el portátil poco cargado; los modpacks grandes superan lo recomendable para este CPU."
+  }
+};
+let launchOptionState = new Map(launchOptionCatalog.map((option) => [option.id, { enabled: false, value: option.value || "" }]));
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -94,7 +141,7 @@ function showLoginScreen() {
   installerPoll = null;
   if (serverPoll) window.clearInterval(serverPoll);
   serverPoll = null;
-  manageModal.close();
+  closeManageView();
   usersModal.close();
   document.querySelector("#alerts-modal").close();
   dependenciesModal.close();
@@ -287,7 +334,7 @@ function createServerCard(server) {
   }
   const manageButton = element("button", "button button-quiet action-manage", "Administrar");
   manageButton.type = "button";
-  manageButton.addEventListener("click", () => openManageModal(server));
+  manageButton.addEventListener("click", () => openManageView(server));
   actions.append(manageButton);
   actionButton("Eliminar", "delete", "button-quiet action-delete");
   card.append(actions);
@@ -445,6 +492,68 @@ function selectManageTab(tabName) {
   if (tabName === "files") loadServerFiles().catch((error) => managementMessage(error.message, true));
 }
 
+function addPortMapping(mapping = {}) {
+  const container = document.querySelector("#port-mappings");
+  container.querySelector(".port-mappings-empty")?.remove();
+  const row = element("div", "port-mapping-row");
+  row.dataset.hostIp = mapping.hostIp || "";
+
+  const makePortField = (labelText, value) => {
+    const label = element("label", "field");
+    const labelNode = element("span", "field-label", labelText);
+    const input = element("input", "text-input");
+    input.type = "number";
+    input.min = "1";
+    input.max = "65535";
+    input.step = "1";
+    input.required = true;
+    input.value = value === undefined || value === null ? "" : String(value);
+    label.append(labelNode, input);
+    return { label, input };
+  };
+
+  const host = makePortField("Puerto del host", mapping.hostPort);
+  const target = makePortField("Puerto del contenedor", mapping.containerPort);
+  const protocolLabel = element("label", "field");
+  protocolLabel.append(element("span", "field-label", "Protocolo"));
+  const protocol = element("select", "text-input");
+  for (const [value, title] of [["tcp", "TCP"], ["udp", "UDP"], ["both", "TCP y UDP"]]) {
+    const option = element("option", "", title);
+    option.value = value;
+    protocol.append(option);
+  }
+  protocol.value = mapping.protocol || "tcp";
+  protocolLabel.append(protocol);
+
+  const remove = element("button", "button button-quiet", "Quitar");
+  remove.type = "button";
+  remove.setAttribute("aria-label", "Quitar publicación de puertos");
+  remove.addEventListener("click", () => {
+    row.remove();
+    if (!container.querySelector(".port-mapping-row")) {
+      container.append(element("p", "port-mappings-empty", "No hay puertos publicados. Agrega uno para permitir conexiones al servidor."));
+    }
+  });
+
+  row.append(host.label, target.label, protocolLabel, remove);
+  container.append(row);
+}
+
+async function loadPortMappings() {
+  const container = document.querySelector("#port-mappings");
+  const saveButton = document.querySelector("#save-ports");
+  const addButton = document.querySelector("#add-port-mapping");
+  saveButton.disabled = true;
+  addButton.disabled = true;
+  container.replaceChildren(element("p", "port-mappings-empty", "Cargando puertos publicados…"));
+  const { ports } = await request(`/api/servers/${managingServer.id}/ports`);
+  container.replaceChildren();
+  if (ports.length) ports.forEach(addPortMapping);
+  else container.append(element("p", "port-mappings-empty", "No hay puertos publicados. Agrega uno para permitir conexiones al servidor."));
+  saveButton.disabled = false;
+  addButton.disabled = false;
+}
+
 function renderPlayerLists(players) {
   const groups = [
     ["En línea", players.online],
@@ -486,11 +595,321 @@ async function loadProperties() {
   }
 }
 
+function renderLaunchOptions() {
+  const list = document.querySelector("#launch-option-list");
+  const search = document.querySelector("#launch-option-search").value.trim().toLocaleLowerCase();
+  const category = document.querySelector("#launch-option-category").value;
+  const filtered = launchOptionCatalog.filter((option) => {
+    const matchesCategory = category === "all" || option.category === category;
+    const haystack = `${option.title} ${option.description} ${option.category}`.toLocaleLowerCase();
+    return matchesCategory && (!search || haystack.includes(search));
+  });
+  if (!filtered.length) {
+    list.replaceChildren(element("p", "launch-options-empty", "No hay opciones que coincidan con la búsqueda."));
+    return;
+  }
+
+  list.replaceChildren(...filtered.map((option) => {
+    const state = launchOptionState.get(option.id);
+    const row = element("div", "launch-option-row");
+    const info = element("div", "launch-option-info");
+    info.append(element("strong", "", option.title), element("span", "", option.description));
+    const controls = element("div", "launch-option-controls");
+    if (option.kind === "number") {
+      const value = element("input", "text-input launch-option-value");
+      value.type = "number";
+      value.min = String(option.min);
+      value.max = String(option.max);
+      value.step = "1";
+      value.value = state.value;
+      value.disabled = !state.enabled;
+      value.required = state.enabled;
+      value.setAttribute("aria-label", `${option.title} (${option.unit})`);
+      value.addEventListener("input", () => {
+        state.value = value.value;
+        updateLaunchPreview();
+      });
+      controls.append(value, element("span", "launch-option-unit", option.unit));
+    }
+    const toggleLabel = element("label", "launch-switch");
+    const toggle = element("input", "");
+    toggle.type = "checkbox";
+    toggle.checked = state.enabled;
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-label", `${option.title}: ${state.enabled ? "activado" : "desactivado"}`);
+    const track = element("span", "launch-switch-track");
+    toggle.addEventListener("change", () => {
+      state.enabled = toggle.checked;
+      toggle.setAttribute("aria-label", `${option.title}: ${state.enabled ? "activado" : "desactivado"}`);
+      const value = controls.querySelector(".launch-option-value");
+      if (value) {
+        value.disabled = !state.enabled;
+        value.required = state.enabled;
+      }
+      updateLaunchPreview();
+    });
+    toggleLabel.append(toggle, track);
+    controls.append(toggleLabel);
+    row.append(info, controls);
+    row.dataset.category = option.category;
+    return row;
+  }));
+}
+
+function collectLaunchSettings() {
+  const form = document.querySelector("#launch-form");
+  const options = { xx: [], jvm: [] };
+  for (const option of launchOptionCatalog) {
+    const state = launchOptionState.get(option.id);
+    if (!state.enabled) continue;
+    const token = option.kind === "number" ? `${option.prefix}${state.value}` : option.token;
+    if (token) options[option.env].push(token);
+  }
+  const customXx = form.elements.customJvmXxOptions.value.trim();
+  const customJvm = form.elements.customJvmOptions.value.trim();
+  return {
+    profile: document.querySelector("#launch-template").value || "custom",
+    initialMemory: form.elements.initialMemory.value,
+    maxMemory: form.elements.maxMemory.value,
+    jvmXxOptions: [...options.xx, customXx].filter(Boolean).join(" "),
+    jvmOptions: [...options.jvm, customJvm].filter(Boolean).join(" "),
+    extraArgs: form.elements.extraArgs.value.trim()
+  };
+}
+
+function updateLaunchPreview() {
+  const form = document.querySelector("#launch-form");
+  if (!form) return;
+  const launch = collectLaunchSettings();
+  const tokens = [
+    "java",
+    `-Xms${launch.initialMemory || "2G"}`,
+    `-Xmx${launch.maxMemory || "2G"}`,
+    launch.jvmXxOptions,
+    launch.jvmOptions,
+    "-jar",
+    launchJarName,
+    launch.extraArgs
+  ].filter(Boolean);
+  document.querySelector("#launch-command-preview").textContent = tokens.join(" ");
+}
+
+function applyLaunchTemplate() {
+  const templateId = document.querySelector("#launch-template").value;
+  const template = launchTemplates[templateId];
+  if (!template) {
+    document.querySelector("#launch-template-description").textContent = "Configuración personalizada: elige una plantilla para rellenar los controles.";
+    return;
+  }
+
+  const form = document.querySelector("#launch-form");
+  form.elements.initialMemory.value = template.initialMemory;
+  form.elements.maxMemory.value = template.maxMemory;
+  form.elements.customJvmXxOptions.value = "";
+  form.elements.customJvmOptions.value = "";
+  launchOptionState = new Map(launchOptionCatalog.map((option) => [option.id, { enabled: template.enabledOptions.includes(option.id), value: option.value || "" }]));
+  document.querySelector("#launch-option-search").value = "";
+  document.querySelector("#launch-option-category").value = "all";
+  document.querySelector(".launch-advanced").open = false;
+  renderLaunchOptions();
+  updateLaunchPreview();
+
+  const currentDockerGb = managingServer?.memoryLimit ? managingServer.memoryLimit / (1024 ** 3) : null;
+  const memoryNote = currentDockerGb !== null && currentDockerGb < Number(template.dockerMemory.slice(0, -1))
+    ? ` El contenedor actual tiene ${currentDockerGb.toFixed(0)} GB; primero aumenta su límite a ${template.dockerMemory} en “Recursos y versión”.`
+    : "";
+  document.querySelector("#launch-template-description").textContent = `${template.description} La plantilla reemplaza el heap y las opciones JVM personalizadas; conserva los argumentos del servidor.${memoryNote}`;
+  managementMessage(`Se cargó “${template.title}”. Guarda para aplicar la configuración.`, Boolean(memoryNote));
+}
+
+function launchMatchesSelectedTemplate() {
+  const templateId = document.querySelector("#launch-template").value;
+  const template = launchTemplates[templateId];
+  if (!template) return true;
+  const form = document.querySelector("#launch-form");
+  if (form.elements.initialMemory.value !== template.initialMemory || form.elements.maxMemory.value !== template.maxMemory ||
+      form.elements.customJvmXxOptions.value.trim() || form.elements.customJvmOptions.value.trim()) return false;
+  return launchOptionCatalog.every((option) => {
+    const state = launchOptionState.get(option.id);
+    const shouldEnable = template.enabledOptions.includes(option.id);
+    return state.enabled === shouldEnable && (!shouldEnable || option.kind !== "number" || state.value === option.value);
+  });
+}
+
+function handleLaunchFormEdit(event) {
+  const target = event.target;
+  const templateSelect = document.querySelector("#launch-template");
+  const description = document.querySelector("#launch-template-description");
+  if (target.matches("#launch-template")) {
+    const template = launchTemplates[target.value];
+    description.textContent = template
+      ? `${template.description} Pulsa “Cargar plantilla” para rellenar los controles.`
+      : "Configuración personalizada: elige una plantilla para rellenar los controles.";
+    updateLaunchPreview();
+    return;
+  }
+
+  const launchFields = new Set(["initialMemory", "maxMemory", "customJvmXxOptions", "customJvmOptions", "extraArgs"]);
+  if (target.closest("#launch-option-list") || launchFields.has(target.name)) {
+    templateSelect.value = "";
+    description.textContent = "Configuración personalizada: tus cambios se guardarán como una configuración propia.";
+  }
+  updateLaunchPreview();
+}
+
+function parseStoredLaunchOptions(launch) {
+  launchOptionState = new Map(launchOptionCatalog.map((option) => [option.id, { enabled: false, value: option.value || "" }]));
+  const leftovers = { xx: [], jvm: [] };
+  const parse = (raw, env) => {
+    for (const token of (raw || "").trim().split(/\s+/).filter(Boolean)) {
+      const option = launchOptionCatalog.find((item) => item.env === env && (
+        item.kind === "number" ? token.startsWith(item.prefix) : token === item.token
+      ));
+      if (!option) {
+        leftovers[env].push(token);
+        continue;
+      }
+      const state = launchOptionState.get(option.id);
+      if (option.kind === "number") {
+        const value = token.slice(option.prefix.length);
+        const number = Number(value);
+        if (!/^\d+$/.test(value) || number < option.min || number > option.max) {
+          leftovers[env].push(token);
+          continue;
+        }
+        state.value = value;
+      }
+      state.enabled = true;
+    }
+  };
+  parse(launch.jvmXxOptions, "xx");
+  parse(launch.jvmOptions, "jvm");
+  const form = document.querySelector("#launch-form");
+  form.elements.customJvmXxOptions.value = leftovers.xx.join(" ");
+  form.elements.customJvmOptions.value = leftovers.jvm.join(" ");
+  form.elements.extraArgs.value = launch.extraArgs ?? "";
+  renderLaunchOptions();
+}
+
+async function loadLaunchSettings() {
+  const result = await request(`/api/servers/${managingServer.id}/launch`);
+  const form = document.querySelector("#launch-form");
+  const profile = result.launch.profile || "custom";
+  document.querySelector("#launch-template").value = launchTemplates[profile] ? profile : "";
+  form.elements.initialMemory.value = result.launch.initialMemory || "2G";
+  form.elements.maxMemory.value = result.launch.maxMemory || "2G";
+  launchJarName = result.launch.jar || "JAR_ELEGIDO_POR_ITZG";
+  parseStoredLaunchOptions(result.launch);
+  if (!launchMatchesSelectedTemplate()) document.querySelector("#launch-template").value = "";
+  const template = launchTemplates[document.querySelector("#launch-template").value];
+  document.querySelector("#launch-template-description").textContent = template
+    ? `${template.description} La plantilla guardada conserva los argumentos del servidor.`
+    : "Configuración personalizada: elige una plantilla para rellenar los controles.";
+  updateLaunchPreview();
+}
+
 function humanFileSize(bytes) {
   if (!bytes) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
   const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   return `${(bytes / (1024 ** index)).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+function drawResourceChart() {
+  const canvas = document.querySelector("#resource-chart");
+  if (!canvas) return;
+  const bounds = canvas.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = Math.round(bounds.width * scale);
+  canvas.height = Math.round(bounds.height * scale);
+  const context = canvas.getContext("2d");
+  context.setTransform(scale, 0, 0, scale, 0, 0);
+  context.clearRect(0, 0, bounds.width, bounds.height);
+
+  const styles = getComputedStyle(document.documentElement);
+  const muted = styles.getPropertyValue("--muted").trim() || "#87938a";
+  const grid = "rgba(135, 147, 138, .18)";
+  const cpuColor = styles.getPropertyValue("--green").trim() || "#83e27e";
+  const memoryColor = styles.getPropertyValue("--amber").trim() || "#e4bc69";
+  const left = 34;
+  const right = bounds.width - 8;
+  const top = 8;
+  const bottom = bounds.height - 23;
+  const plotWidth = right - left;
+  const plotHeight = bottom - top;
+  const now = Date.now();
+  const start = now - 10 * 60_000;
+
+  context.font = "8px DM Mono, monospace";
+  context.textBaseline = "middle";
+  context.lineWidth = 1;
+  for (const value of [0, 50, 100]) {
+    const y = bottom - (value / 100) * plotHeight;
+    context.strokeStyle = grid;
+    context.beginPath();
+    context.moveTo(left, y);
+    context.lineTo(right, y);
+    context.stroke();
+    context.fillStyle = muted;
+    context.textAlign = "right";
+    context.fillText(`${value}%`, left - 7, y);
+  }
+
+  context.fillStyle = muted;
+  context.textAlign = "left";
+  context.fillText("−10 min", left, bounds.height - 8);
+  context.textAlign = "center";
+  context.fillText("−5 min", left + plotWidth / 2, bounds.height - 8);
+  context.textAlign = "right";
+  context.fillText("ahora", right, bounds.height - 8);
+
+  const drawLine = (field, color) => {
+    let started = false;
+    context.beginPath();
+    for (const point of resourceHistory) {
+      if (point.time < start || !Number.isFinite(point[field])) {
+        started = false;
+        continue;
+      }
+      const x = left + ((point.time - start) / (now - start)) * plotWidth;
+      const y = bottom - (Math.max(0, Math.min(100, point[field])) / 100) * plotHeight;
+      if (started) context.lineTo(x, y);
+      else { context.moveTo(x, y); started = true; }
+    }
+    context.strokeStyle = color;
+    context.lineWidth = 2;
+    context.lineJoin = "round";
+    context.lineCap = "round";
+    context.stroke();
+  };
+  drawLine("cpu", cpuColor);
+  drawLine("memory", memoryColor);
+
+  const samples = resourceHistory.filter((point) => point.time >= start);
+  const latest = samples.at(-1);
+  canvas.setAttribute("aria-label", latest
+    ? `Historial de los últimos diez minutos. CPU ${Number.isFinite(latest.cpu) ? `${latest.cpu.toFixed(1)}%` : "sin datos"}; memoria ${Number.isFinite(latest.memory) ? `${latest.memory.toFixed(1)}%` : "sin datos"}.`
+    : "Sin muestras de recursos todavía.");
+}
+
+function resourceMetric(label, value, progress = null, detailText = "") {
+  const card = element("div", "resource-metric");
+  card.append(element("span", "detail-label", label), element("strong", "", value));
+  if (progress !== null && Number.isFinite(progress)) {
+    const meter = element("div", "resource-meter");
+    meter.setAttribute("role", "meter");
+    meter.setAttribute("aria-label", label);
+    meter.setAttribute("aria-valuemin", "0");
+    meter.setAttribute("aria-valuemax", "100");
+    meter.setAttribute("aria-valuenow", String(Math.round(Math.max(0, Math.min(100, progress)))));
+    const fill = element("div", `resource-meter-fill${progress >= 90 ? " critical" : progress >= 75 ? " warning" : ""}`);
+    fill.style.width = `${Math.max(0, Math.min(100, progress))}%`;
+    meter.append(fill);
+    card.append(meter);
+  }
+  if (detailText) card.append(element("span", "resource-metric-detail", detailText));
+  return card;
 }
 
 async function loadBackups() {
@@ -534,25 +953,54 @@ async function loadBackups() {
 
 async function loadResources() {
   if (!managingServer) return;
-  const result = await request(`/api/servers/${managingServer.id}/resources`);
+  const serverId = managingServer.id;
+  const result = await request(`/api/servers/${serverId}/resources`);
+  if (!managingServer || managingServer.id !== serverId) return;
+  if (resourceHistoryServerId !== serverId) {
+    resourceHistory = [];
+    resourceHistoryServerId = serverId;
+  }
+  const now = Date.now();
+  const cpuCores = result.limits.cpuCount || result.host.cpuCount || 1;
+  const cpuLimitPercent = Number.isFinite(result.docker?.cpuPercentValue)
+    ? result.docker.cpuPercentValue / cpuCores
+    : null;
+  const memoryPercent = Number.isFinite(result.docker?.memoryPercentValue)
+    ? result.docker.memoryPercentValue
+    : null;
+  resourceHistory.push({ time: now, cpu: result.docker ? cpuLimitPercent : null, memory: result.docker ? memoryPercent : null });
+  resourceHistory = resourceHistory.filter((point) => point.time >= now - 10 * 60_000).slice(-60);
+  document.querySelector("#resource-updated").textContent = `Actualizado ${new Date(now).toLocaleTimeString()}`;
+  drawResourceChart();
+
   const values = [];
   if (result.docker) {
-    if (result.players) values.push(["Jugadores en línea", `${result.players.online} / ${result.players.maximum}`]);
-    values.push(["CPU del servidor", result.docker.cpuPercent]);
-    values.push(["RAM del contenedor", `${result.docker.memoryUsage} (${result.docker.memoryPercent})`]);
-    values.push(["Red", result.docker.networkIO]);
-    values.push(["Disco leído/escrito", result.docker.blockIO]);
-    values.push(["Procesos", result.docker.pids]);
-  } else values.push(["Servidor", "Detenido"]);
-  values.push(["RAM libre del host", `${humanFileSize(result.host.memoryFree)} / ${humanFileSize(result.host.memoryTotal)}`]);
-  values.push(["Carga promedio del host", result.host.loadAverage.map((value) => value.toFixed(2)).join(" · ")]);
-  if (result.host.disk) values.push(["Disco del host", `${humanFileSize(result.host.disk.availableBytes)} libres de ${humanFileSize(result.host.disk.totalBytes)}`]);
+    const cpuUsedCores = result.docker.cpuPercentValue === null ? null : result.docker.cpuPercentValue / 100;
+    const cpuText = cpuUsedCores === null
+      ? result.docker.cpuPercent
+      : `${cpuUsedCores.toFixed(2)} / ${cpuCores} núcleos · ${cpuLimitPercent.toFixed(1)}%`;
+    const memoryLimit = result.limits.memoryBytes || result.docker.memoryLimitBytes;
+    const memoryText = result.docker.memoryUsageBytes !== null && memoryLimit
+      ? `${humanFileSize(result.docker.memoryUsageBytes)} / ${humanFileSize(memoryLimit)}`
+      : `${result.docker.memoryUsage} · ${result.docker.memoryPercent}`;
+    values.push(resourceMetric("CPU del contenedor", cpuText, cpuLimitPercent, "Uso respecto al límite asignado"));
+    values.push(resourceMetric("RAM del contenedor", memoryText, memoryPercent, `${result.docker.memoryPercent} del límite`));
+    if (result.players) values.push(resourceMetric("Jugadores", `${result.players.online} / ${result.players.maximum}`));
+    values.push(resourceMetric("Red recibida / enviada", result.docker.networkIO));
+    values.push(resourceMetric("Disco leído / escrito", result.docker.blockIO));
+    values.push(resourceMetric("Procesos", result.docker.pids));
+  } else values.push(resourceMetric("Servidor", "Detenido"));
+  const hostMemoryAvailable = result.host.memoryAvailable ?? result.host.memoryFree;
+  const hostMemoryUsed = result.host.memoryTotal - hostMemoryAvailable;
+  const hostMemoryPercent = result.host.memoryTotal ? (hostMemoryUsed / result.host.memoryTotal) * 100 : null;
+  values.push(resourceMetric("RAM usada en el host", `${humanFileSize(hostMemoryUsed)} / ${humanFileSize(result.host.memoryTotal)}`, hostMemoryPercent, `${humanFileSize(hostMemoryAvailable)} disponibles`));
+  values.push(resourceMetric("Carga del host (1 / 5 / 15 min)", result.host.loadAverage.map((value) => value.toFixed(2)).join(" · "), null, `${result.host.cpuCount} CPU lógicas`));
+  if (result.host.disk) {
+    const diskPercent = result.host.disk.totalBytes ? (result.host.disk.usedBytes / result.host.disk.totalBytes) * 100 : null;
+    values.push(resourceMetric("Disco de datos", `${humanFileSize(result.host.disk.usedBytes)} / ${humanFileSize(result.host.disk.totalBytes)}`, diskPercent, `${humanFileSize(result.host.disk.availableBytes)} disponibles`));
+  }
   const metrics = document.querySelector("#resource-metrics");
-  metrics.replaceChildren(...values.map(([label, value]) => {
-    const card = element("div", "resource-metric");
-    card.append(element("span", "detail-label", label), element("strong", "", String(value)));
-    return card;
-  }));
+  metrics.replaceChildren(...values);
   const form = document.querySelector("#resource-form");
   const storedLimit = result.limits.memoryBytes ? `${Math.round(result.limits.memoryBytes / 1024 ** 3)}G` : "";
   if ([...form.elements.memoryLimit.options].some((option) => option.value === storedLimit)) form.elements.memoryLimit.value = storedLimit;
@@ -612,8 +1060,22 @@ async function loadServerFiles(nextPath = currentServerFilePath) {
 }
 
 async function loadAddons(checkUpdates = false) {
+  if (!managingServer) return;
+  const serverId = managingServer.id;
   const endpoint = checkUpdates ? "addons/updates" : "addons";
-  const result = await request(`/api/servers/${managingServer.id}/${endpoint}`);
+  const result = await request(`/api/servers/${serverId}/${endpoint}`);
+  if (!managingServer || managingServer.id !== serverId) return;
+  document.querySelector("#addon-installed-count").textContent = String(result.addons.length);
+  if (checkUpdates) {
+    installedAddonProjectIds = new Set();
+    installedAddonNamesByProject = new Map();
+    for (const addon of result.addons) {
+      if (!addon.projectId) continue;
+      installedAddonProjectIds.add(addon.projectId);
+      installedAddonNamesByProject.set(addon.projectId, addon.name);
+    }
+    refreshAddonInstallButtons();
+  }
   if (!result.addons.length) {
     addonList.replaceChildren(element("p", "backup-empty", "Todavía no hay archivos .jar instalados."));
     return;
@@ -894,6 +1356,16 @@ function renderAddonSearchResults(projects, append = false) {
   }
   const items = projects.map((project) => {
     const item = element("article", "addon-search-result");
+    const select = element("input", "addon-search-select");
+    select.type = "checkbox";
+    select.checked = selectedAddonProjectIds.has(project.id);
+    select.setAttribute("aria-label", `Seleccionar ${project.title}`);
+    select.addEventListener("change", () => {
+      if (select.checked) selectedAddonProjectIds.add(project.id);
+      else selectedAddonProjectIds.delete(project.id);
+      updateAddonBatchSelection();
+    });
+    item.append(select);
     const icon = element("div", "addon-search-result-icon");
     icon.setAttribute("aria-hidden", "true");
     icon.textContent = project.title.charAt(0).toUpperCase();
@@ -912,17 +1384,26 @@ function renderAddonSearchResults(projects, append = false) {
     projectLink.href = `https://modrinth.com/${managingServer.type === "PAPER" ? "plugin" : "mod"}/${encodeURIComponent(project.slug)}`;
     projectLink.target = "_blank";
     projectLink.rel = "noopener noreferrer";
+    projectLink.setAttribute("aria-label", `${project.title} en Modrinth, se abre en otra pestaña`);
     info.append(projectLink);
-    info.append(element("p", "", project.description));
-    const details = [
-      project.author,
-      `${new Intl.NumberFormat("es").format(project.downloads)} descargas`,
-      ...project.categories
-    ];
-    info.append(element("span", "", details.join(" · ")));
+    info.append(element("p", "", project.description || "Este proyecto no tiene descripción."));
+    const details = element("div", "addon-search-meta");
+    details.append(element("span", "", `Por ${project.author}`));
+    details.append(element("span", "", `${new Intl.NumberFormat("es").format(project.downloads)} descargas`));
+    info.append(details);
+    if (project.categories.length) {
+      const tags = element("div", "addon-search-tags");
+      project.categories.slice(0, 4).forEach((category) => {
+        const title = category.split(/[-_]/).map((part) => part.charAt(0).toLocaleUpperCase("es") + part.slice(1)).join(" ");
+        tags.append(element("span", "addon-search-tag", title));
+      });
+      info.append(tags);
+    }
     item.append(icon, info);
-    const install = element("button", "button button-primary", "Instalar");
+    const install = element("button", "button button-primary addon-install-button", "Instalar");
     install.type = "button";
+    install.dataset.projectId = project.id;
+    applyAddonInstallState(install);
     install.addEventListener("click", () => installAddon(project, install));
     item.append(install);
     return item;
@@ -931,7 +1412,76 @@ function renderAddonSearchResults(projects, append = false) {
   else addonSearchResults.replaceChildren(...items);
 }
 
+function applyAddonInstallState(button) {
+  const installed = installedAddonProjectIds.has(button.dataset.projectId);
+  button.disabled = false;
+  button.textContent = installed ? "Revisar deps." : "Instalar";
+  button.title = installed ? "El proyecto ya está instalado. Pulsa para revisar sus dependencias." : "";
+  button.classList.toggle("is-installed", installed);
+}
+
+function refreshAddonInstallButtons() {
+  document.querySelectorAll(".addon-install-button").forEach(applyAddonInstallState);
+}
+
+function updateAddonBatchSelection() {
+  const count = selectedAddonProjectIds.size;
+  document.querySelector("#addon-batch-count").textContent = `${count} seleccionado${count === 1 ? "" : "s"}`;
+  document.querySelector("#install-selected-addons").disabled = count === 0;
+}
+
+async function installSelectedAddons() {
+  const button = document.querySelector("#install-selected-addons");
+  const projects = selectedAddonProjectIds.size
+    ? Array.from(document.querySelectorAll(".addon-search-result")).map((item) => {
+        const checkbox = item.querySelector(".addon-search-select");
+        return checkbox?.checked ? {
+          id: checkbox.closest(".addon-search-result").querySelector(".addon-install-button").dataset.projectId,
+          title: item.querySelector(".addon-search-result-info a")?.textContent || checkbox.dataset.projectId || checkbox.getAttribute("aria-label")
+        } : null;
+      }).filter(Boolean)
+    : [];
+  if (!projects.length) return;
+  button.disabled = true;
+  for (const project of projects) {
+    const installButton = Array.from(document.querySelectorAll(".addon-install-button"))
+      .find((candidate) => candidate.dataset.projectId === project.id);
+    if (!installButton) continue;
+    const projectData = {
+      id: project.id,
+      title: project.title
+    };
+    button.textContent = `Instalando ${project.title}…`;
+    await installAddon(projectData, installButton);
+  }
+  selectedAddonProjectIds.clear();
+  updateAddonBatchSelection();
+  button.textContent = "Instalar seleccionados";
+  refreshAddonSelectionCheckboxes();
+}
+
+function refreshAddonSelectionCheckboxes() {
+  document.querySelectorAll(".addon-search-result").forEach((item) => {
+    const checkbox = item.querySelector(".addon-search-select");
+    const installButton = item.querySelector(".addon-install-button");
+    if (checkbox && installButton) checkbox.checked = selectedAddonProjectIds.has(installButton.dataset.projectId);
+  });
+}
+
+function updateAddonFilterCount() {
+  const count = Number(Boolean(document.querySelector("#addon-search-category").value)) +
+    Number(document.querySelector("#addon-search-index").value !== "downloads") +
+    Number(Boolean(document.querySelector("#addon-search-minimum-downloads").value)) +
+    Number(document.querySelector("#addon-search-open-source").checked);
+  document.querySelector("#addon-filter-count").textContent = count
+    ? `${count} filtro${count === 1 ? "" : "s"} activo${count === 1 ? "" : "s"}`
+    : "Sin filtros";
+  document.querySelector("#reset-addon-filters").disabled = count === 0;
+}
+
 async function fetchAddonSearchResults(offset, append) {
+  if (!managingServer) return;
+  const serverId = managingServer.id;
   const requestId = ++addonSearchRequestId;
   const form = document.querySelector("#addon-search-form");
   const params = new URLSearchParams(new FormData(form));
@@ -941,25 +1491,33 @@ async function fetchAddonSearchResults(offset, append) {
   params.set("offset", String(offset));
   const button = document.querySelector("#search-addons");
   button.disabled = true;
+  button.textContent = "Buscando…";
   addonSearchMore.disabled = true;
+  addonSearchMore.textContent = "Cargando…";
+  addonSearchResults.setAttribute("aria-busy", "true");
+  addonSearchStatus.classList.remove("error");
   addonSearchStatus.textContent = "Buscando proyectos compatibles en Modrinth…";
-  if (!append) addonSearchResults.replaceChildren();
+  if (!append) addonSearchResults.replaceChildren(element("p", "addon-search-loading", "Buscando proyectos compatibles…"));
   try {
-    const result = await request(`/api/servers/${managingServer.id}/addons/search?${params}`);
+    const result = await request(`/api/servers/${serverId}/addons/search?${params}`);
     if (requestId !== addonSearchRequestId) return;
     renderAddonSearchResults(result.projects, append);
     const shown = Math.min(result.offset + result.projects.length, result.total);
-    addonSearchStatus.textContent = `${shown} de ${new Intl.NumberFormat("es").format(result.total)} resultados para Minecraft ${result.minecraftVersion}.`;
+    addonSearchStatus.textContent = `Mostrando ${shown} de ${new Intl.NumberFormat("es").format(result.total)} proyectos para Minecraft ${result.minecraftVersion}.`;
     addonSearchMore.hidden = shown >= result.total || shown >= 1000 || result.projects.length === 0;
     addonSearchMore.dataset.offset = String(result.offset + result.projects.length);
   } catch (error) {
     if (requestId !== addonSearchRequestId) return;
     addonSearchStatus.textContent = error.message;
+    addonSearchStatus.classList.add("error");
     addonSearchMore.hidden = true;
   } finally {
     if (requestId === addonSearchRequestId) {
       button.disabled = false;
+      button.textContent = "Buscar";
       addonSearchMore.disabled = false;
+      addonSearchMore.textContent = "Cargar más resultados";
+      addonSearchResults.removeAttribute("aria-busy");
     }
   }
 }
@@ -969,30 +1527,42 @@ async function searchAddons(event) {
   window.clearTimeout(addonSearchTimer);
   const query = document.querySelector("#addon-search-query").value.trim();
   if (query.length === 1) {
-    addonSearchRequestId += 1;
-    addonSearchResults.replaceChildren();
-    addonSearchMore.hidden = true;
-    addonSearchStatus.textContent = "Escribe al menos 2 caracteres o deja la búsqueda vacía para explorar el catálogo.";
-    document.querySelector("#search-addons").disabled = false;
-    addonSearchMore.disabled = false;
+    showAddonSearchHint("Escribe al menos 2 caracteres o deja la búsqueda vacía para explorar el catálogo.", true);
     return;
   }
   await fetchAddonSearchResults(0, false);
+}
+
+function showAddonSearchHint(message, isError = false) {
+  addonSearchRequestId += 1;
+  addonSearchResults.replaceChildren();
+  addonSearchResults.removeAttribute("aria-busy");
+  addonSearchMore.hidden = true;
+  addonSearchMore.disabled = false;
+  addonSearchMore.textContent = "Cargar más resultados";
+  const searchButton = document.querySelector("#search-addons");
+  searchButton.disabled = false;
+  searchButton.textContent = "Buscar";
+  addonSearchStatus.textContent = message;
+  addonSearchStatus.classList.toggle("error", isError);
 }
 
 function scheduleAddonSearch() {
   window.clearTimeout(addonSearchTimer);
   const query = document.querySelector("#addon-search-query").value.trim();
   if (query.length === 1) {
-    addonSearchRequestId += 1;
-    addonSearchResults.replaceChildren();
-    addonSearchMore.hidden = true;
-    addonSearchStatus.textContent = "Escribe al menos 2 caracteres para buscar.";
-    document.querySelector("#search-addons").disabled = false;
-    addonSearchMore.disabled = false;
+    showAddonSearchHint("Escribe al menos 2 caracteres para buscar.");
     return;
   }
   addonSearchTimer = window.setTimeout(() => fetchAddonSearchResults(0, false), 300);
+}
+
+function searchAddonWithCurrentFilters() {
+  if (document.querySelector("#addon-search-query").value.trim().length === 1) {
+    showAddonSearchHint("Escribe al menos 2 caracteres para buscar.");
+    return;
+  }
+  fetchAddonSearchResults(0, false);
 }
 
 async function loadMoreAddonResults() {
@@ -1001,32 +1571,113 @@ async function loadMoreAddonResults() {
   await fetchAddonSearchResults(offset, true);
 }
 
+function chooseAddonVersion(project, versions, minecraftVersion) {
+  const dialog = document.querySelector("#addon-version-modal");
+  const choices = document.querySelector("#addon-version-choices");
+  const confirm = document.querySelector("#confirm-addon-version");
+  choices.replaceChildren();
+  confirm.disabled = true;
+  document.querySelector("#addon-version-title").textContent = `Elegir versión de ${project.title}`;
+  document.querySelector("#addon-version-description").textContent =
+    `Hay ${versions.length} versiones compatibles con Minecraft ${minecraftVersion}. Selecciona cuál quieres instalar.`;
+
+  const typeLabels = { release: "Estable", beta: "Beta", alpha: "Alpha" };
+  versions.forEach((version, index) => {
+    const label = element("label", "addon-version-choice");
+    const radio = element("input", "addon-version-radio");
+    radio.type = "radio";
+    radio.name = "addon-version-choice";
+    radio.value = version.versionId;
+    radio.addEventListener("change", () => { confirm.disabled = false; });
+    const info = element("span", "addon-version-choice-info");
+    const title = element("span", "addon-version-choice-title");
+    title.append(element("strong", "", version.version));
+    title.append(element("span", `addon-version-type ${version.type}`, typeLabels[version.type] || version.type));
+    info.append(title);
+    if (version.name && version.name !== version.version) info.append(element("span", "addon-version-choice-name", version.name));
+    const date = Date.parse(version.published || "");
+    const published = Number.isFinite(date) ? new Intl.DateTimeFormat("es", { dateStyle: "medium" }).format(date) : "Fecha desconocida";
+    info.append(element("span", "addon-version-choice-meta", `${version.fileName} · ${humanFileSize(version.size)} · ${published}`));
+    label.append(radio, info);
+    choices.append(label);
+  });
+
+  const selection = new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue || ""), { once: true });
+  });
+  dialog.returnValue = "";
+  dialog.showModal();
+  return selection;
+}
+
 async function installAddon(project, button) {
+  if (!managingServer) return;
+  const serverId = managingServer.id;
   button.disabled = true;
+  const originalText = button.textContent;
+  button.textContent = "Buscando versiones…";
+  let rootInstalled = false;
   try {
     const installDependencies = document.querySelector("#addon-install-dependencies").checked;
-    const result = await request(`/api/servers/${managingServer.id}/addons/install`, {
+    const available = await request(`/api/servers/${serverId}/addons/versions?projectId=${encodeURIComponent(project.id)}`);
+    if (!managingServer || managingServer.id !== serverId) return;
+    const versionId = available.choiceRequired
+      ? await chooseAddonVersion(project, available.versions, available.minecraftVersion)
+      : available.versions[0]?.versionId;
+    if (!versionId || !managingServer || managingServer.id !== serverId) return;
+    button.textContent = "Instalando…";
+    const result = await request(`/api/servers/${serverId}/addons/install`, {
       method: "POST",
-      body: JSON.stringify({ projectId: project.id, installDependencies })
+      body: JSON.stringify({ projectId: project.id, versionId, installDependencies })
     });
-    const dependencyCount = (result.installedAddons || []).filter((addon) => addon.dependency).length;
-    const dependencyMessage = dependencyCount
-      ? ` y ${dependencyCount} dependencia${dependencyCount === 1 ? "" : "s"} obligatoria${dependencyCount === 1 ? "" : "s"}`
-      : "";
+    if (!managingServer || managingServer.id !== serverId) return;
+    const installedAddons = result.installedAddons || [];
+    const alreadyInstalledAddons = result.alreadyInstalledAddons || [];
+    for (const addon of [...installedAddons, ...alreadyInstalledAddons]) {
+      if (!addon.projectId) continue;
+      installedAddonProjectIds.add(addon.projectId);
+      installedAddonNamesByProject.set(addon.projectId, addon.name);
+    }
+    rootInstalled = [...installedAddons, ...alreadyInstalledAddons].some((addon) => addon.projectId === project.id);
+    refreshAddonInstallButtons();
+    const describeAddon = (addon) => `${addon.projectTitle || addon.name}${addon.version ? ` (${addon.version})` : ""}`;
+    const messages = [];
+    if (installedAddons.length) {
+      messages.push(`Instalados: ${installedAddons.map(describeAddon).join(", ")}.`);
+    }
+    if (alreadyInstalledAddons.length) {
+      const alreadyMessage = alreadyInstalledAddons.map((addon) =>
+        `${describeAddon(addon)}${addon.updateAvailable ? ` (hay actualización ${addon.latestVersion} disponible)` : ""}`
+      );
+      messages.push(`Ya estaban instalados: ${alreadyMessage.join(", ")}.`);
+    }
+    if (!messages.length) messages.push("No hubo cambios en los mods instalados.");
+    if (result.updateCheckFailed) {
+      messages.push("No se pudo comprobar si los mods existentes tienen actualizaciones.");
+    }
     const externalMessage = result.externalDependencies?.length
-      ? ` Revisa manualmente las dependencias externas: ${result.externalDependencies.join(", ")}.`
+      ? `Dependencias externas para revisar manualmente: ${result.externalDependencies.join(", ")}.`
       : "";
-    const successMessage = `Se instaló ${project.title} ${result.addon.version} (${result.minecraftVersion})${dependencyMessage}.${externalMessage} Reinicia el servidor para cargarlo.`;
+    if (externalMessage) messages.push(externalMessage);
+    if (result.restartRequired) messages.push(`Reinicia el servidor para cargar los cambios (${result.minecraftVersion}).`);
     try {
       await loadAddons();
-      showAddonNotification(successMessage);
+      showAddonNotification(messages.join(" "));
     } catch (error) {
-      showAddonNotification(`${successMessage} No se pudo actualizar la lista: ${error.message}`, true);
+      showAddonNotification(`${messages.join(" ")} No se pudo actualizar la lista: ${error.message}`, true);
     }
   } catch (error) {
+    if (!managingServer || managingServer.id !== serverId) return;
     showAddonNotification(error.message, true);
   } finally {
-    button.disabled = false;
+    if (!managingServer || managingServer.id !== serverId) return;
+    if (rootInstalled) {
+      installedAddonProjectIds.add(project.id);
+      applyAddonInstallState(button);
+    } else {
+      button.disabled = false;
+      button.textContent = originalText;
+    }
   }
 }
 
@@ -1037,6 +1688,12 @@ async function removeAddon(addon) {
       method: "DELETE",
       body: JSON.stringify({ name: addon.name })
     });
+    for (const [projectId, fileName] of installedAddonNamesByProject) {
+      if (fileName !== addon.name) continue;
+      installedAddonProjectIds.delete(projectId);
+      installedAddonNamesByProject.delete(projectId);
+    }
+    refreshAddonInstallButtons();
     try {
       await loadAddons();
       managementMessage("Archivo eliminado. Reinicia el servidor para aplicar el cambio.");
@@ -1090,10 +1747,46 @@ async function loadFabricInstallerStatus() {
   return status;
 }
 
-async function openManageModal(server) {
+async function openManageView(server) {
   managingServer = server;
+  const versionDialog = document.querySelector("#addon-version-modal");
+  if (versionDialog.open) versionDialog.close("");
+  window.clearTimeout(addonSearchTimer);
+  addonSearchRequestId += 1;
+  installedAddonProjectIds = new Set();
+  installedAddonNamesByProject = new Map();
+  document.querySelector("#addon-search-form").reset();
+  document.querySelector(".addon-search-advanced").open = false;
+  document.querySelector(".addon-manual-upload").open = false;
+  document.querySelector("#addon-game-version").textContent = server.version === "LATEST" ? "última disponible" : server.version;
+  document.querySelector("#addon-installed-count").textContent = "0";
+  addonList.replaceChildren(element("p", "backup-empty", "Cargando archivos instalados…"));
+  updateAddonFilterCount();
+  document.querySelector("#ports-error").hidden = true;
+  document.querySelector("#ports-error").textContent = "";
+  const launchForm = document.querySelector("#launch-form");
+  launchForm.reset();
+  document.querySelector("#launch-template").value = "";
+  document.querySelector("#launch-template-description").textContent = "Las plantillas rellenan los controles; pulsa “Guardar y aplicar” para ejecutarlas.";
+  launchOptionState = new Map(launchOptionCatalog.map((option) => [option.id, { enabled: false, value: option.value || "" }]));
+  launchForm.elements.initialMemory.value = server.memory || "2G";
+  launchForm.elements.maxMemory.value = server.memory || "2G";
+  document.querySelector("#launch-option-search").value = "";
+  document.querySelector("#launch-option-category").value = "all";
+  document.querySelector(".launch-advanced").open = false;
+  document.querySelector(".launch-preview").open = false;
+  renderLaunchOptions();
+  launchJarName = "JAR_ELEGIDO_POR_ITZG";
+  updateLaunchPreview();
+  homeScrollY = window.scrollY;
+  resourceHistory = [];
+  resourceHistoryServerId = server.id;
   document.querySelector("#manage-title").textContent = `${server.name}.`;
   document.querySelector("#manage-server-subtitle").textContent = `${server.type} · ${server.version} · ${server.status}`;
+  breadcrumbCurrent.textContent = server.name;
+  homePage.hidden = true;
+  manageView.hidden = false;
+  window.scrollTo(0, 0);
   document.querySelector("#fabric-minecraft-version").textContent =
     server.version === "LATEST" ? "Última disponible" : server.version;
   document.querySelector("#fabric-loader-version").value = "";
@@ -1105,8 +1798,8 @@ async function openManageModal(server) {
   addonsTab.textContent = supportsMods ? "Mods" : "Plugins";
   document.querySelector("#addons-title").textContent = supportsMods ? `Mods de ${server.type === "FORGE" ? "Forge" : "Fabric"}` : "Plugins de Paper";
   document.querySelector("#addons-description").textContent = supportsMods
-    ? `Sube archivos .jar compatibles con ${server.type === "FORGE" ? "Forge" : "Fabric"} y esta versión de Minecraft.`
-    : "Sube plugins .jar compatibles con Paper y esta versión de Minecraft.";
+    ? `Busca e instala mods compatibles con ${server.type === "FORGE" ? "Forge" : "Fabric"} y esta versión de Minecraft.`
+    : "Busca e instala plugins compatibles con Paper y esta versión de Minecraft.";
   document.querySelector("#addon-file").value = "";
   document.querySelector("#addon-install-dependencies").checked = true;
   currentServerFilePath = "";
@@ -1114,13 +1807,18 @@ async function openManageModal(server) {
   document.querySelector("#server-file-upload").value = "";
   document.querySelector("#update-server-form").elements.type.value = server.type;
   document.querySelector("#update-server-form").elements.version.value = server.version;
-  document.querySelector("#addon-search-query").value = "";
   addonSearchResults.replaceChildren();
+  addonSearchResults.removeAttribute("aria-busy");
+  addonSearchMore.hidden = true;
+  addonSearchMore.disabled = false;
+  addonSearchMore.textContent = "Cargar más resultados";
+  document.querySelector("#search-addons").disabled = false;
+  document.querySelector("#search-addons").textContent = "Buscar";
   addonSearchStatus.textContent = "";
+  addonSearchStatus.classList.remove("error");
   managementMessage("");
   consoleOutput.textContent = "";
   selectManageTab("console");
-  manageModal.showModal();
   if (installerPoll) window.clearInterval(installerPoll);
   installerPoll = server.type === "FABRIC"
     ? window.setInterval(() => loadFabricInstallerStatus().catch((error) => managementMessage(error.message, true)), 5_000)
@@ -1136,6 +1834,8 @@ async function openManageModal(server) {
   if (supportsMods || server.type === "PAPER") tasks.push(loadAddons());
   if (supportsMods) tasks.push(loadModConfigs());
   if (server.type === "FABRIC") tasks.push(loadFabricInstallerStatus());
+  tasks.push(loadPortMappings());
+  tasks.push(loadLaunchSettings());
   const results = await Promise.allSettled(tasks);
   const errors = results.filter((result) => result.status === "rejected").map((result) => result.reason.message);
   if (errors.length) managementMessage(errors.join(" "), true);
@@ -1245,7 +1945,15 @@ document.querySelector("#server-memory").addEventListener("change", (event) => {
     if (option) limit.value = option.value;
   }
 });
-document.querySelector("#close-manage-modal").addEventListener("click", () => manageModal.close());
+document.querySelector("#back-to-servers").addEventListener("click", closeManageView);
+document.querySelector(".brand").addEventListener("click", (event) => {
+  event.preventDefault();
+  closeManageView();
+});
+document.querySelector(".nav-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  closeManageView();
+});
 manageUsersButton.addEventListener("click", async () => {
   try {
     await loadUsers();
@@ -1310,7 +2018,8 @@ document.querySelector("#user-form").addEventListener("submit", async (event) =>
     errorBox.hidden = false;
   } finally { button.disabled = false; }
 });
-manageModal.addEventListener("close", () => {
+function closeManageView() {
+  if (manageView.hidden) return;
   dismissAddonNotification();
   if (logConnection) logConnection.close();
   logConnection = null;
@@ -1319,7 +2028,13 @@ manageModal.addEventListener("close", () => {
   if (resourcePoll) window.clearInterval(resourcePoll);
   resourcePoll = null;
   managingServer = null;
-});
+  resourceHistory = [];
+  resourceHistoryServerId = null;
+  manageView.hidden = true;
+  homePage.hidden = false;
+  breadcrumbCurrent.textContent = "Servidores";
+  window.scrollTo(0, homeScrollY);
+}
 document.querySelectorAll(".manage-tab").forEach((tab) => {
   tab.addEventListener("click", () => selectManageTab(tab.dataset.tab));
 });
@@ -1370,6 +2085,50 @@ document.querySelector("#properties-form").addEventListener("submit", async (eve
     error.hidden = false;
   } finally {
     button.disabled = false;
+  }
+});
+document.querySelector("#add-port-mapping").addEventListener("click", () => addPortMapping());
+document.querySelector("#ports-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.querySelector("#save-ports");
+  const addButton = document.querySelector("#add-port-mapping");
+  const error = document.querySelector("#ports-error");
+  const ports = [...document.querySelectorAll("#port-mappings .port-mapping-row")].map((row) => {
+    const [hostPort, containerPort] = row.querySelectorAll("input");
+    return {
+      hostPort: Number(hostPort.value),
+      containerPort: Number(containerPort.value),
+      protocol: row.querySelector("select").value,
+      hostIp: row.dataset.hostIp || ""
+    };
+  });
+  error.hidden = true;
+  button.disabled = true;
+  addButton.disabled = true;
+  document.querySelectorAll("#port-mappings input, #port-mappings select, #port-mappings button")
+    .forEach((control) => { control.disabled = true; });
+  button.textContent = "Guardando…";
+  try {
+    const result = await request(`/api/servers/${managingServer.id}/ports`, {
+      method: "PUT",
+      body: JSON.stringify({ ports })
+    });
+    managingServer = result.server;
+    await loadServers();
+    const container = document.querySelector("#port-mappings");
+    container.replaceChildren();
+    if (result.ports.length) result.ports.forEach(addPortMapping);
+    else container.append(element("p", "port-mappings-empty", "No hay puertos publicados. Agrega uno para permitir conexiones al servidor."));
+    managementMessage("Puertos guardados. El contenedor Docker se reinició y Minecraft quedó iniciado.");
+  } catch (caught) {
+    error.textContent = caught.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+    addButton.disabled = false;
+    document.querySelectorAll("#port-mappings input, #port-mappings select, #port-mappings button")
+      .forEach((control) => { control.disabled = false; });
+    button.textContent = "Guardar puertos";
   }
 });
 document.querySelector("#console-form").addEventListener("submit", async (event) => {
@@ -1431,6 +2190,35 @@ document.querySelector("#backup-import-form").addEventListener("submit", async (
   finally { button.disabled = false; button.textContent = "Subir copia"; }
 });
 document.querySelector("#refresh-resources").addEventListener("click", () => loadResources().catch((error) => managementMessage(error.message, true)));
+document.querySelector("#launch-option-search").addEventListener("input", renderLaunchOptions);
+document.querySelector("#launch-option-category").addEventListener("change", renderLaunchOptions);
+document.querySelector("#apply-launch-template").addEventListener("click", applyLaunchTemplate);
+document.querySelector("#launch-form").addEventListener("input", handleLaunchFormEdit);
+document.querySelector("#launch-form").addEventListener("change", handleLaunchFormEdit);
+document.querySelector("#launch-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!launchMatchesSelectedTemplate()) {
+    managementMessage("Pulsa “Cargar plantilla” antes de guardar, o elige “Configuración personalizada”.", true);
+    return;
+  }
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    const result = await request(`/api/servers/${managingServer.id}/launch`, {
+      method: "PUT",
+      body: JSON.stringify({ launch: collectLaunchSettings() })
+    });
+    managingServer = result.server;
+    launchJarName = result.launch.jar || launchJarName;
+    updateLaunchPreview();
+    await loadServers();
+    managementMessage(managingServer.status === "running"
+      ? "Se guardaron las opciones Java y el servidor se reinició."
+      : "Se guardaron las opciones Java; el servidor sigue detenido.");
+  } catch (error) { managementMessage(error.message, true); }
+  finally { button.disabled = false; }
+});
 document.querySelector("#resource-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1627,7 +2415,27 @@ addonNotification.addEventListener("click", dismissAddonNotification);
 document.querySelector("#addon-search-form").addEventListener("submit", searchAddons);
 document.querySelector("#addon-search-query").addEventListener("input", scheduleAddonSearch);
 document.querySelectorAll("#addon-search-category, #addon-search-index, #addon-search-minimum-downloads, #addon-search-open-source")
-  .forEach((filter) => filter.addEventListener("change", () => fetchAddonSearchResults(0, false)));
+  .forEach((filter) => filter.addEventListener("change", () => {
+    updateAddonFilterCount();
+    searchAddonWithCurrentFilters();
+  }));
+document.querySelector("#install-selected-addons").addEventListener("click", installSelectedAddons);
+
+document.querySelector("#cancel-addon-version").addEventListener("click", () => {
+  document.querySelector("#addon-version-modal").close("");
+});
+document.querySelector("#confirm-addon-version").addEventListener("click", () => {
+  const selected = document.querySelector("#addon-version-choices input:checked");
+  if (selected) document.querySelector("#addon-version-modal").close(selected.value);
+});
+document.querySelector("#reset-addon-filters").addEventListener("click", () => {
+  document.querySelector("#addon-search-category").value = "";
+  document.querySelector("#addon-search-index").value = "downloads";
+  document.querySelector("#addon-search-minimum-downloads").value = "";
+  document.querySelector("#addon-search-open-source").checked = false;
+  updateAddonFilterCount();
+  searchAddonWithCurrentFilters();
+});
 addonSearchMore.addEventListener("click", loadMoreAddonResults);
 document.querySelector("#start-fabric-installer").addEventListener("click", startFabricInstaller);
 document.querySelector("#finish-fabric-installer").addEventListener("click", finishFabricInstaller);
@@ -1719,3 +2527,5 @@ checkAuthentication().catch((error) => {
   loginError.textContent = error.message;
   loginError.hidden = false;
 });
+
+window.addEventListener("resize", drawResourceChart);

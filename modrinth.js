@@ -160,24 +160,28 @@ function isServerCompatible(version, type, projectServerSide) {
 function selectCompatibleVersion(versions, type, minecraftVersion, projectServerSide = "unknown", allowPrerelease = false) {
   if (!Array.isArray(versions)) return null;
   const loader = addonLoaderForType(type);
-  for (const version of versions) {
-    if (!version || version.status !== "listed" ||
-        (!allowPrerelease && version.version_type !== "release") ||
-        (allowPrerelease && !["release", "beta", "alpha"].includes(version.version_type)) ||
-        !Array.isArray(version.loaders) || !version.loaders.includes(loader) ||
-        !Array.isArray(version.game_versions) || !version.game_versions.includes(minecraftVersion) ||
-        !isServerCompatible(version, type, projectServerSide)) continue;
-    const files = Array.isArray(version.files) ? version.files : [];
-    const file = files.find((item) => item.primary && typeof item.filename === "string" && /\.jar$/i.test(item.filename))
-      || files.find((item) => typeof item.filename === "string" && /\.jar$/i.test(item.filename));
-    if (!file || !/^[a-f0-9]{128}$/i.test(file.hashes?.sha512 || "") ||
-        !Number.isSafeInteger(file.size) || file.size < 4 || file.size > MAX_FILE_SIZE) continue;
-    try {
-      validateAddonFileName(file.filename);
-    } catch {
-      continue;
+  const priorities = allowPrerelease
+    ? [["release", "beta", "alpha"]]
+    : [["release"], ["beta"], ["alpha"]];
+
+  for (const allowedTypes of priorities) {
+    for (const version of versions) {
+      if (!version || version.status !== "listed" || !allowedTypes.includes(version.version_type) ||
+          !Array.isArray(version.loaders) || !version.loaders.includes(loader) ||
+          !Array.isArray(version.game_versions) || !version.game_versions.includes(minecraftVersion) ||
+          !isServerCompatible(version, type, projectServerSide)) continue;
+      const files = Array.isArray(version.files) ? version.files : [];
+      const file = files.find((item) => item.primary && typeof item.filename === "string" && /\.jar$/i.test(item.filename))
+        || files.find((item) => typeof item.filename === "string" && /\.jar$/i.test(item.filename));
+      if (!file || !/^[a-f0-9]{128}$/i.test(file.hashes?.sha512 || "") ||
+          !Number.isSafeInteger(file.size) || file.size < 4 || file.size > MAX_FILE_SIZE) continue;
+      try {
+        validateAddonFileName(file.filename);
+      } catch {
+        continue;
+      }
+      return { version, file };
     }
-    return { version, file };
   }
   return null;
 }
@@ -196,9 +200,45 @@ async function findCompatibleVersion(projectId, type, minecraftVersion) {
   ]);
   const compatible = selectCompatibleVersion(versions, type, minecraftVersion, project.server_side);
   if (!compatible) {
-    throw new ModrinthError(404, "No se encontró una versión estable y compatible con este servidor.");
+    throw new ModrinthError(404, "No se encontró una versión compatible con este servidor.");
   }
   return compatible;
+}
+
+async function findCompatibleInstallChoices(projectId, type, minecraftVersion) {
+  if (typeof projectId !== "string" || !/^[A-Za-z0-9]{8}$/.test(projectId)) {
+    throw new ModrinthError(400, "Identificador de proyecto Modrinth no válido.");
+  }
+  const projectUrl = new URL(`${API_URL}/project/${projectId}`);
+  const versionsUrl = new URL(`${API_URL}/project/${projectId}/version`);
+  versionsUrl.searchParams.set("loaders", JSON.stringify([addonLoaderForType(type)]));
+  versionsUrl.searchParams.set("game_versions", JSON.stringify([minecraftVersion]));
+  const [project, versions] = await Promise.all([requestJson(projectUrl), requestJson(versionsUrl)]);
+  if (!Array.isArray(versions)) throw new ModrinthError(502, "Modrinth devolvió una lista de versiones no válida.");
+
+  const orderedVersions = versions.slice().sort((a, b) => {
+    const aPublished = Date.parse(a?.date_published || "");
+    const bPublished = Date.parse(b?.date_published || "");
+    return Number.isFinite(aPublished) && Number.isFinite(bPublished) ? bPublished - aPublished : 0;
+  });
+  const choices = [];
+  for (const version of orderedVersions) {
+    if (!version || !["release", "beta", "alpha"].includes(version.version_type) ||
+        !/^[A-Za-z0-9]{8}$/.test(version.id || "")) continue;
+    const compatible = selectCompatibleVersion([version], type, minecraftVersion, project.server_side, true);
+    if (!compatible) continue;
+    choices.push({
+      versionId: version.id,
+      version: version.version_number || version.name || "Desconocida",
+      name: typeof version.name === "string" ? version.name : "",
+      type: version.version_type,
+      published: typeof version.date_published === "string" ? version.date_published : "",
+      fileName: compatible.file.filename,
+      size: compatible.file.size
+    });
+  }
+  if (!choices.length) throw new ModrinthError(404, "No se encontró una versión compatible con este servidor.");
+  return choices;
 }
 
 async function findPinnedCompatibleVersion(versionId, expectedProjectId, type, minecraftVersion) {
@@ -219,9 +259,12 @@ async function findPinnedCompatibleVersion(versionId, expectedProjectId, type, m
   return { ...compatible, project };
 }
 
-async function findCompatibleInstallPlan(projectId, type, minecraftVersion, includeDependencies = false) {
+async function findCompatibleInstallPlan(projectId, type, minecraftVersion, includeDependencies = false, rootVersionId = "") {
   if (typeof projectId !== "string" || !/^[A-Za-z0-9]{8}$/.test(projectId)) {
     throw new ModrinthError(400, "Identificador de proyecto Modrinth no válido.");
+  }
+  if (rootVersionId && (typeof rootVersionId !== "string" || !/^[A-Za-z0-9]{8}$/.test(rootVersionId))) {
+    throw new ModrinthError(400, "Identificador de versión Modrinth no válido.");
   }
   const selected = new Map();
   const resolving = new Set();
@@ -250,10 +293,12 @@ async function findCompatibleInstallPlan(projectId, type, minecraftVersion, incl
 
     const compatible = pinnedVersionId
       ? await findPinnedCompatibleVersion(pinnedVersionId, currentProjectId, type, minecraftVersion)
-      : await findCompatibleVersion(currentProjectId, type, minecraftVersion).then(async (result) => ({
-        ...result,
-        project: await requestJson(`${API_URL}/project/${currentProjectId}`)
-      }));
+      : isRoot && rootVersionId
+        ? await findPinnedCompatibleVersion(rootVersionId, currentProjectId, type, minecraftVersion)
+        : await findCompatibleVersion(currentProjectId, type, minecraftVersion).then(async (result) => ({
+          ...result,
+          project: await requestJson(`${API_URL}/project/${currentProjectId}`)
+        }));
     const item = {
       projectId: currentProjectId,
       projectTitle: typeof compatible.project.title === "string" ? compatible.project.title : currentProjectId,
@@ -334,6 +379,11 @@ async function checkAddonUpdates(addons, type, minecraftVersion) {
     game_versions: [minecraftVersion],
     version_types: ["release"]
   });
+  const prereleaseFilters = () => ({
+    loaders: [addonLoaderForType(type)],
+    game_versions: [minecraftVersion],
+    version_types: ["beta", "alpha"]
+  });
   const [installedVersions, latestVersions] = await Promise.all([
     versionMapFromHashes(hashes, "version_files"),
     versionMapFromHashes(hashes, "version_files/update", latestFilters)
@@ -342,6 +392,17 @@ async function checkAddonUpdates(addons, type, minecraftVersion) {
     .map((version) => version?.project_id)
     .filter((projectId) => typeof projectId === "string" && /^[A-Za-z0-9]{8}$/.test(projectId)))];
   const projects = await projectMapFromIds(projectIds);
+  const prereleaseHashes = hashes.filter((hash) => {
+    const current = installedVersions[hash];
+    if (!current) return false;
+    const latest = latestVersions[hash];
+    return !latest || !selectCompatibleVersion(
+      [latest], type, minecraftVersion, projects[current.project_id]?.server_side || "unknown"
+    );
+  });
+  const prereleaseVersions = prereleaseHashes.length
+    ? await versionMapFromHashes(prereleaseHashes, "version_files/update", prereleaseFilters)
+    : {};
 
   return files.map((file) => {
     if (!/^[a-f0-9]{128}$/i.test(file.sha512 || "")) return { ...file, status: "unidentified" };
@@ -349,10 +410,15 @@ async function checkAddonUpdates(addons, type, minecraftVersion) {
     const current = installedVersions[hash];
     if (!current) return { ...file, status: "unidentified" };
     const project = projects[current.project_id];
-    const latest = latestVersions[hash];
-    const latestCompatible = latest && selectCompatibleVersion(
-      [latest], type, minecraftVersion, project?.server_side || "unknown"
+    const stableLatest = latestVersions[hash];
+    const stableCompatible = stableLatest && selectCompatibleVersion(
+      [stableLatest], type, minecraftVersion, project?.server_side || "unknown"
     );
+    const prereleaseLatest = prereleaseVersions[hash];
+    const prereleaseCompatible = prereleaseLatest && selectCompatibleVersion(
+      [prereleaseLatest], type, minecraftVersion, project?.server_side || "unknown"
+    );
+    const latestCompatible = stableCompatible || prereleaseCompatible;
     const currentFile = current.files?.find((candidate) => candidate.hashes?.sha512?.toLowerCase() === hash);
     const details = {
       ...file,
@@ -447,6 +513,7 @@ module.exports = {
   ModrinthError,
   downloadJar,
   checkAddonUpdates,
+  findCompatibleInstallChoices,
   findCompatibleVersion,
   findCompatibleInstallPlan,
   resolveMinecraftVersion,

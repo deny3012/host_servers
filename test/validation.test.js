@@ -34,8 +34,27 @@ test("accepts valid server configuration and normalizes values", () => {
     type: "PAPER",
     version: "1.21.4",
     port: "25565",
-    memory: "2G"
+    memory: "2G",
+    memoryLimit: "3G",
+    cpuLimit: 2,
+    image: "itzg/minecraft-server:latest"
   });
+});
+
+test("accepts Ubuntu and Alpine Java Docker images", () => {
+  assert.equal(validateCreateInput({ ...validInput, image: "itzg/minecraft-server:java8-alpine" }).image,
+    "itzg/minecraft-server:java8-alpine");
+  assert.equal(validateCreateInput({ ...validInput, image: "itzg/minecraft-server:java11" }).image,
+    "itzg/minecraft-server:java11");
+  assert.equal(validateCreateInput({ ...validInput, image: "itzg/minecraft-server:java25" }).image,
+    "itzg/minecraft-server:java25");
+  assert.equal(validateCreateInput({ ...validInput, image: "itzg/minecraft-server:java25-alpine" }).image,
+    "itzg/minecraft-server:java25-alpine");
+  assert.equal(validateCreateInput({ ...validInput, image: "itzg/minecraft-server:java21-graalvm" }).image,
+    "itzg/minecraft-server:java21-graalvm");
+  assert.equal(validateCreateInput({ ...validInput, image: "itzg/minecraft-server:java8-graalvm-ce" }).image,
+    "itzg/minecraft-server:java8-graalvm-ce");
+  assert.throws(() => validateCreateInput({ ...validInput, image: "untrusted/custom:latest" }), { status: 400 });
 });
 
 test("normalizes the latest version keyword", () => {

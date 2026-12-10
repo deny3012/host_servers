@@ -6,7 +6,7 @@ servidor y copias/restauración de mundos.
 
 ## Requisitos
 
-- Node.js 18 o superior.
+- Node.js LTS 22, 24 o 26.
 - Docker Engine instalado y en ejecución.
 - El usuario que ejecuta el panel debe poder usar Docker.
 
@@ -34,6 +34,55 @@ npm start
 ```
 
 Abre [http://127.0.0.1:3000](http://127.0.0.1:3000). Para cambiar la dirección o el puerto puedes seguir usando `HOST` y `PORT`, por ejemplo `HOST=127.0.0.1 PORT=3001 npm start`.
+
+### Inicio con Docker Compose
+
+Con Docker Engine y el plugin Docker Compose instalados, inicia el panel desde
+la raíz del proyecto:
+
+```sh
+docker compose up -d --build
+```
+
+Abre [http://127.0.0.1:3000](http://127.0.0.1:3000) y crea la cuenta propietaria
+`deny` como en una instalación normal. Compose conserva las cuentas,
+configuración y copias del panel en el volumen `panel_data`; los mundos de
+Minecraft se guardan en los volúmenes Docker que crea el panel. Para cambiar el
+puerto publicado, define `PANEL_PORT` al ejecutar Compose, por ejemplo
+`PANEL_PORT=3001 docker compose up -d`.
+
+Por defecto, el puerto del panel solo se publica en `127.0.0.1`. Para acceder
+desde otro dispositivo, conserva este enlace local y usa un túnel SSH, o cambia
+`PANEL_BIND_IP` por la dirección de una interfaz confiable. No lo publiques
+directamente en Internet.
+
+**Seguridad:** el montaje de `/var/run/docker.sock` permite que el panel cree y
+administre contenedores y equivale, en la práctica, a conceder control
+administrativo sobre el host. Usa esta configuración solo con una cuenta
+administradora de confianza y mantén el acceso al panel restringido. No montes
+el socket en paneles expuestos a usuarios no confiables.
+
+### Instalar como app personalizada en CasaOS
+
+Para que el panel tenga su propio icono en CasaOS, primero copia el proyecto al
+host CasaOS y construye allí la imagen local:
+
+```sh
+git clone https://github.com/deny3012/host_servers.git
+cd host_servers
+docker compose build panel
+```
+
+Después, en CasaOS abre **App Store → Custom Install** y carga o pega el
+contenido de [`compose.casaos.yaml`](./compose.casaos.yaml). CasaOS instalará el
+panel como app personalizada con su icono y acceso web. Este manifiesto usa la
+imagen local que acabas de construir; no intentes instalarlo desde otro equipo
+sin construir primero esa imagen en el host CasaOS.
+
+Esta variante publica el puerto `3000` en las interfaces del host para que
+CasaOS y tus dispositivos puedan abrir la app. Cambia `published: "3000"` en
+el manifiesto si ese puerto ya está ocupado. Restringe el acceso a tu red de
+confianza y no expongas el panel directamente a Internet.
 
 ### Abrir el panel desde otro PC por SSH
 
@@ -111,7 +160,8 @@ puede acceder directamente al puerto del panel.
 
 El panel crea contenedores con la imagen `itzg/minecraft-server`, configura el
 puerto elegido tanto en Minecraft como en el puerto publicado por Docker, y
-guarda el mundo en un volumen Docker persistente. Para conectar al servidor usa
+guarda el mundo en un volumen Docker persistente. Al crear el servidor puedes
+elegir TCP, UDP o ambos para el puerto del juego. Para conectar al servidor usa
 la IP del host y el puerto elegido en el formulario, por ejemplo
 `192.168.2.1:25570`. Esta configuración se aplica a servidores creados con esta
 versión del panel; los contenedores que ya existían conservan sus puertos
@@ -119,6 +169,12 @@ actuales. Al eliminar un servidor se elimina su contenedor y también su volumen
 de datos; el panel pide confirmación antes de hacerlo.
 Los servidores nuevos guardan `/data` en volúmenes Docker. Los servidores
 existentes conservan su almacenamiento actual.
+
+También puedes elegir variantes Eclipse Temurin para Ubuntu/Alpine y GraalVM para
+Java 8, 17, 21, 24 y 25 al crear el servidor.
+La variante seleccionada se conserva al actualizar
+la versión de Minecraft. En el catálogo de Modrinth puedes marcar varios mods o
+plugins y pulsar **Instalar seleccionados** para procesarlos en secuencia.
 
 Los servidores nuevos tienen límites Docker de RAM y CPU. **Heap Java** es la
 memoria configurada para la JVM; el límite de RAM del contenedor debe dejar al
@@ -136,6 +192,9 @@ Desde **Administrar** en una tarjeta puedes:
   línea, vuelo, protección de aparición y distancias de visión/simulación.
   Guardar estas propiedades recrea el contenedor conservando el volumen del
   mundo y el estado iniciado/detenido.
+- Agregar, cambiar o quitar puertos publicados del host al contenedor y elegir
+  TCP, UDP o ambos para cada publicación. Guardar reinicia el contenedor Docker
+  y deja Minecraft iniciado.
 - Crear puntos de restauración manuales y restaurarlos. Cada punto es un archivo
   `.tar.gz` independiente del sistema de archivos. La restauración pide
   confirmación, detiene el servidor y guarda primero una copia de recuperación.
@@ -171,7 +230,9 @@ Desde **Administrar** en una tarjeta puedes:
   entorno no está especificada; antes de instalar, se comprueban la versión de
   Minecraft, el cargador y la compatibilidad del proyecto con servidores. Se
   muestran los iconos publicados por cada proyecto. Cada proyecto enlaza a su
-  página de Modrinth y permite instalar su última versión estable compatible.
+  página de Modrinth. Si solo hay una versión compatible, se instala directamente;
+  si hay varias, puedes elegir entre las versiones estables, beta y alpha
+  compatibles con ese servidor.
   La opción **Instalar automáticamente las dependencias obligatorias** descarga
   también las dependencias requeridas compatibles, incluidas sus dependencias
   transitivas; las opcionales se omiten y las dependencias externas sin proyecto

@@ -1,0 +1,53 @@
+name: host_servers
+
+services:
+  panel:
+    image: minecraft-docker-manager:local
+    container_name: minecraft-docker-manager
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATA_DIR: /app/data
+    ports:
+      - target: 3000
+        published: "3000"
+        protocol: tcp
+    volumes:
+      - panel_data:/app/data
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+
+volumes:
+  panel_data:
+    name: host_servers_panel_data
+
+x-casaos:
+  id: com.deny3012.minecraft-docker-manager
+  main: panel
+  index: /
+  port_map: "3000"
+  scheme: http
+  icon: https://raw.githubusercontent.com/deny3012/host_servers/main/casaos/icon.svg
+  title:
+    en_US: Minecraft Docker Manager
+    es_ES: Panel de servidores Minecraft
+  tagline:
+    en_US: Manage Minecraft servers with Docker
+    es_ES: Administra servidores Minecraft con Docker
+  description:
+    en_US: A self-hosted web panel for creating and managing Minecraft servers, backups, mods, and plugins.
+    es_ES: Panel web para crear y administrar servidores Minecraft, copias de seguridad, mods y plugins.
+  author: deny3012
+  developer: deny3012
+  category: Home
+  architectures:
+    - amd64
+    - arm64
+  version: "1.0.0"
+  website: https://github.com/deny3012/host_servers
+  repo: https://github.com/deny3012/host_servers
